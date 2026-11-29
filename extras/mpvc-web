@@ -651,8 +651,8 @@ mpvc_web_setup()
         mpvc_web_icon_svg > "$MPVC_WEB_ROOT/apple-touch-icon.svg"
         # Setup apple-touch-icon.png for manifest.json
         if [ ! -e "$MPVC_WEB_ROOT/apple-touch-icon.png" ] && command -v convert; then
-            convert -background none -density 300 "$MPVC_WEB_ROOT/apple-touch-icon.svg" -resize 192x192 "$MPVC_WEB_ROOT/apple-touch-icon.png"
-            convert -background none -density 300 "$MPVC_WEB_ROOT/apple-touch-icon.svg" -resize 512x512 "$MPVC_WEB_ROOT/apple-touch-icon-maskable.png"
+            convert -background none -density 300 "$MPVC_WEB_ROOT/apple-touch-icon.svg" -resize 192x192 "$MPVC_WEB_ROOT/apple-touch-icon.png" || true
+            convert -background none -density 300 "$MPVC_WEB_ROOT/apple-touch-icon.svg" -resize 512x512 "$MPVC_WEB_ROOT/apple-touch-icon-maskable.png" || true
         fi
 
         if [ -n "$MPVC_WEB_CSS_STYLE" ]; then
