@@ -175,12 +175,19 @@ mpvcfzf_curlsearch_play()
             mpvcfzf_awk 1
 }
 
-mpvcfzf_isearch_once()
+mpvcfzf_invid_search_once()
 {
-    mpvcfzf_isearch "$@" | awk 'NR==2 {sub(" +", " # "); print}'
+    mpvcfzf_invid_search "$@" | awk 'NR==2 {sub(" +", " # "); print}'
 }
 
-mpvcfzf_isearch()
+mpvcfzf_invid_play()
+{
+    mpvcfzf_invid_search "$1" |
+        mpvcfzf_preview --prompt="(youtube) " |
+            mpvcfzf_awk 1
+}
+
+mpvcfzf_invid_search()
 {
     url_opts="${url_opts:-sort=relevance}" # sort={relevance,views,date} type={all,video,channel,playlist,...}
     url_query="q=$(for f in $@; do printf "%s+" "$f"; done)"
@@ -215,7 +222,7 @@ mpvcfzf_related_play()
 mpvcfzf_related_once()
 {
     title=$(echo "${1:-$(mpvc get media-title)}" | mpvcfzf_alnum)
-    mpvcfzf_related_search "$(MPVC_FZF_PARSE_PLAYLIST=0 mpvcfzf_isearch_once "$title" | mpvcfzf_awk 1)"
+    mpvcfzf_related_search "$(MPVC_FZF_PARSE_PLAYLIST=0 mpvcfzf_invid_search_once "$title" | mpvcfzf_awk 1)"
 
 }
 
@@ -458,13 +465,6 @@ mpvcfzf_preview()
         ${MPVC_FZF_CUSTOM_OPTIONS} \
         \
         "$@"
-}
-
-mpvcfzf_iplay()
-{
-    mpvcfzf_isearch "$1" |
-        mpvcfzf_preview --prompt="(youtube) " |
-            mpvcfzf_awk 1
 }
 
 mpvcfzf_beet()
@@ -793,12 +793,12 @@ usage: $PROGNAME opts # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
   -q|quality    : Select and change yt-dlp video quality (ytdl-format)
   -r|explorer   : Shortcut to search & play local media at ytdl-archive/
   -R|Explorer   : Shortcut to search local media at ytdl-archive/
-  -s|search     : Search on Invidious
+  -s|search     : Search on Invidious/YewTube
   -S|socket     : Set mpv socket [default: ${MPVC_SOCKET:-}].
+  -p|splay      : Search & play media on Invidious/YewTube
  -SS|socklist   : Select and set the current mpv socket to operate
   -t|thumbnail  : Retrieve thumbnail_url from metadata of the current YT-URL
   -T|Thumbnail  : Display thumbnail_url from metadata of the provided YT-URL
-  -p|splay      : Search & play media found using Invidious
   -u|url        : Search the given YT URL (supports vids,channels,playlist feeds)
   -U|Url        : Search & play the given YT URL
   -x|launch     : Starts $PROGNAME in a new $MPVC_TERM (config \$MPVC_TERM) [combine -x with other opts]
@@ -848,7 +848,7 @@ main()
         -f|playlist)            shift; mpvcfzf_playlist; return $?;;
         -F|preview)             shift; mpvcfzf_preview "$@"; return $?;;
         -g|fetch)               shift; mpvcfzf_fetch "$@"; return $?;;
-        -G|Fetch)               shift; mpvcfzf_fetch "$(mpvcfzf_iplay "$@")"; return $?;;
+        -G|Fetch)               shift; mpvcfzf_fetch "$(mpvcfzf_invid_play "$@")"; return $?;;
         -h|help)                shift; mpvcfzf_usage; return $?;;
         -i|lyrics)              shift; mpvcfzf_lyrics "$arg1"; return $?;;
         -I|Lyrics)              shift; mpvcfzf_lyrics_ddg; return $?;;
@@ -858,16 +858,16 @@ main()
         -L|localfind)           shift; mpvcfzf_localfind "${@:-.}"; return $?;;
         -n|next)                shift; mpvcfzf_nextvideo "$arg1"; return $?;;
 
-        -o|osearch)             shift; mpvcfzf_isearch_once "$arg1" ;; # lucky
-        -O|Osearch)             shift; mpvcfzf_isearch_once "$arg1" | mpvcfzf_awk 1 | mpvc load ;; # lucky
+        -o|osearch)             shift; mpvcfzf_invid_search_once "$arg1" ;; # lucky
+        -O|Osearch)             shift; mpvcfzf_invid_search_once "$arg1" | mpvcfzf_awk 1 | mpvc load ;; # lucky
         -OO)                    shift; mpvcfzf_icache_output_dir ;;
 
-        -p|splay)               shift; mpvcfzf_iplay "$arg1" | mpvc load; return ;;
-        -P|Splay)               shift; mpvcfzf_iplay "$arg1" | mpvc loadc; return ;;
+        -p|splay)               shift; mpvcfzf_invid_play "$arg1" | mpvc load; return ;;
+        -P|Splay)               shift; mpvcfzf_invid_play "$arg1" | mpvc loadc; return ;;
         -q|quality)             shift; mpvcfzf_quality; return ;;
         -r|explorer)            shift; mpvcfzf_local_play "$MPVC_YTDL_OUTPUT" "$@"; return ;;
         -R|Explorer)            shift; mpvcfzf_local_search "$MPVC_YTDL_OUTPUT" "$@"; return ;;
-        -s|search)              shift; mpvcfzf_isearch "$arg1"; return;;
+        -s|search)              shift; mpvcfzf_invid_search "$arg1"; return;;
         -S|socket)              shift; export MPVC_SOCKET="${1:-}"; shift ;;
        -SS|socklist)            shift; mpvcfzf_socklist $arg1; return ;;
         -t|thumbnail)           shift; mpvcfzf_thumb_url "$arg1"; return ;;
