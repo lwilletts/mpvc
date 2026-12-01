@@ -14,8 +14,9 @@ PROGURL="https://github.com/gmt4/mpvc"
 
 set -euf
 
-SHELL="${SHELL:-/bin/sh}"
-PREFIX="${PREFIX:-/usr/local}"
+SH="${SH:-/bin/sh}"
+TERM="${TERM:-}"
+PREFIX="${PREFIX:-$HOME}"
 BINDIR="${BINDIR:-$PREFIX/bin}"
 DOCDIR="${DOCDIR:-$PREFIX/docs}"
 MANDIR="${MANDIR:-$PREFIX/man/man1}"
@@ -30,13 +31,127 @@ MANS="docs/man/man1/mpvc.1 docs/man/man1/mpvc-fzf.1 docs/man/man1/mpvc-tui.1 doc
 
 DOCS="README.md docs/config/mpv.conf docs/logbook.html"
 LICENSES="LICENSE.md"
-SCRIPT="mpvc extras/mpvc-tui extras/mpvc-fzf extras/mpvc-cut extras/mpvc-chapter extras/mpvc-mpris extras/mpvc-equalizer extras/mpvc-web extras/mpvc-web-browser extras/mpvc-autopilot extras/mpvc-installer"
+SCRIPT="mpvc extras/mpvc-tui extras/mpvc-fzf extras/mpvc-cut extras/mpvc-chapter extras/mpvc-mpris extras/mpvc-equalizer extras/mpvc-web extras/mpvc-web-browser extras/mpvc-web-video extras/mpvc-autopilot extras/mpvc-installer"
 
 MPV_CONFIG="docs/config/mpv.conf"
 MPVC_CONFIG="docs/config/mpvc.conf docs/config/yt-dlp.conf docs/config/curlrc"
 
 MPVC_INSTALL_TOOLS_REQUIRED="sh mpv fzf socat sed awk"
 MPVC_INSTALL_TOOLS_RECOMMENDED="awk curl jq rlwrap notify-send qrencode yt-dlp deno"
+
+mpvc_check_user_perms()
+{
+    # check file perms
+    perms=$(stat -Lc '%a' "$1" || stat -Lf '%Lp' "$1")
+    if [ "$perms" != "$2" ]; then
+        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} has unsafe permissions: $perms (should be $2)."
+    fi
+    # check file owner
+    owner=$(stat -c '%u' "$1" || stat -f '%Du' "$1")
+    if [ "$owner" != "$(id -u)" ] && [ "$owner" != "0" ]; then
+        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} unexpected owner: $owner (should be $(id -u))."
+    fi
+}
+
+mpvc_verify_sha256()
+{
+    lfile="$1"
+    expected="$2"
+    actual=$(sha256sum "$lfile" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        echo "$PROGNAME: Error: SHA256 mismatch for $lfile" >&2
+        echo "$PROGNAME:   expected: $expected" >&2
+        echo "$PROGNAME:   actual:   $actual" >&2
+        rm -f "$lfile"
+        return 1
+    fi
+    echo "$PROGNAME: OK: SHA256 verified for $lfile"
+    return 0
+}
+
+mpvc_verify_github_blob()
+{
+    file="$1"
+    repo="$2"
+    path="$3"
+    api_url="https://api.github.com/repos/${repo}/contents/${path}"
+    expected_sha=$(curl -fsSL "$api_url" 2>/dev/null | grep '"sha"' | head -1 | sed 's/.*"sha": *"//;s/".*//')
+    if [ -z "$expected_sha" ]; then
+        echo "$PROGNAME: Warning: Could not fetch GitHub blob SHA for $path (skipping)" >&2
+        return 0
+    fi
+    size=$(wc -c < "$file" | tr -d '[:space:]')
+    actual_sha=$(perl -se "print \"blob \${n}\x00\"" -- -n=$size | cat - "$file" | sha1sum | awk '{print $1}')
+    if [ "$actual_sha" != "$expected_sha" ]; then
+        echo "$PROGNAME: Error: GitHub blob SHA1 mismatch for $file" >&2
+        echo "$PROGNAME:   expected: $expected_sha" >&2
+        echo "$PROGNAME:   actual:   $actual_sha" >&2
+        rm -f "$file"
+        return 1
+    fi
+    #echo "$PROGNAME: OK: GitHub blob SHA1 verified for $file"
+    return 0
+}
+
+mpvc_verify_ytdlp()
+{
+    file="$1"
+    filename=$(basename "$file")
+    sums_url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
+    tmpsum=$(mktemp)
+    if ! curl -fsSL -o "$tmpsum" "$sums_url"; then
+        echo "$PROGNAME: Warning: Could not fetch yt-dlp SHA2-256SUMS (skipping)" >&2
+        rm -f "$tmpsum"
+        return 0
+    fi
+    expected=$(grep "^[0-9a-f]*  ${filename}$" "$tmpsum" | awk '{print $1}')
+    rm -f "$tmpsum"
+    if [ -z "$expected" ]; then
+        echo "$PROGNAME: Warning: No checksum entry for $filename in SHA2-256SUMS" >&2
+        return 0
+    fi
+    mpvc_verify_sha256 "$file" "$expected"
+}
+
+mpvc_verify_deno()
+{
+    lfile="$1"
+    arch=$(uname -m)
+    zipname="deno-${arch}-unknown-linux-gnu.zip"
+    sum_url="https://github.com/denoland/deno/releases/latest/download/${zipname}.sha256sum"
+    zip_url="https://github.com/denoland/deno/releases/latest/download/${zipname}"
+    tmpsum=$(mktemp)
+    tmpzip=$(mktemp)
+    if ! curl -m 200 -fsSL -o "$tmpsum" "$sum_url"; then
+        echo "$PROGNAME: Warning: Could not fetch deno sha256sum (skipping)" >&2
+        rm -f "$tmpsum" "$tmpzip"
+        return 0
+    fi
+    expected=$(awk '{print $1}' "$tmpsum")
+    rm -f "$tmpsum"
+    if [ -z "$expected" ]; then
+        echo "$PROGNAME: Warning: Could not parse deno sha256sum" >&2
+        rm -f "$tmpzip"
+        return 0
+    fi
+    echo "$PROGNAME: Downloading deno zip for integrity verification..."
+    if ! curl -m 200 -fsSL -o "$tmpzip" "$zip_url"; then
+        echo "$PROGNAME: Warning: Could not download deno zip for verification" >&2
+        rm -f "$tmpzip"
+        return 0
+    fi
+    if ! mpvc_verify_sha256 "$tmpzip" "$expected"; then
+        rm -f "$tmpzip" "$lfile"
+        return 1
+    fi
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -p "$tmpzip" deno > "$file" 2>/dev/null
+    else
+        gunzip -c "$tmpzip" > "$file" 2>/dev/null
+    fi
+    rm -f "$tmpzip"
+    return 0
+}
 
 mpvc_config()
 {
@@ -80,17 +195,29 @@ mpvc_config()
             case "$bin" in
             yt-dlp)
                 if curl -fsSL -o "$file" "https://github.com/$bin/$bin/releases/latest/download/$bin"; then
+                    if ! mpvc_verify_ytdlp "$file"; then
+                        echo "$PROGNAME: Error: yt-dlp integrity check failed. Aborting." >&2
+                        exit 1
+                    fi
                     chmod a+rx "$file"
                 fi
                 ;;
             deno)
-                if curl -m 200 -fsSL -o - "https://github.com/denoland/$bin/releases/latest/download/$bin-$(uname -m)-unknown-linux-gnu.zip" | gunzip > "$file"; then
+                if mpvc_verify_deno "$file"; then
                     chmod a+rx "$file"
+                else
+                    echo "$PROGNAME: Error: deno integrity check failed. Aborting." >&2
+                    exit 1
                 fi
                 ;;
             esac
         fi
     done
+}
+
+mpvc_lint()
+{
+    shellcheck --severity=warning --format=gcc ${SCRIPT} # --rcfile=.shellcheckrc
 }
 
 mpvc_fetch()
@@ -103,6 +230,10 @@ mpvc_fetch()
         url="$PROGURL/raw/master/$script"
         echo "Fetch $file"
         if curl -fsSL -o "$file" "$url"; then
+            if ! mpvc_verify_github_blob "$file" "gmt4/mpvc" "$script"; then
+                echo "$PROGNAME: Error: integrity check failed for $script. Aborting." >&2
+                exit 1
+            fi
             chmod u+x "$file"
         fi
     done
@@ -110,8 +241,8 @@ mpvc_fetch()
     # check before overwriting
     if [ -f "$BINDIR/m" ] || [ -f "$BINDIR/mx" ]; then return; fi
 
-    ln -sfv "$BINDIR/mpvc" "$BINDIR/m"
-    ln -sfv "$BINDIR/mpvc-fzf" "$BINDIR/mx"
+    (cd "$BINDIR"; ln -sfv "mpvc" "m")
+    (cd "$BINDIR"; ln -sfv "mpvc-fzf" "mx")
 }
 
 mpvc_man()
@@ -131,7 +262,7 @@ mpvc_docs()
     mkdir -p "$DOCDIR"
     for doc in ${DOCS};
     do
-        install -Dvm640 "$(pwd)/$doc" "$DOCDIR";
+        install -vm640 "$(pwd)/$doc" "$DOCDIR/";
     done
 }
 
@@ -140,7 +271,7 @@ mpvc_licenses()
     mkdir -p "$LICDIR"
     for license in ${LICENSES};
     do
-        install -Dvm644 "$(pwd)/$license" "$LICDIR";
+        install -vm644 "$(pwd)/$license" "$LICDIR/";
     done
 }
 
@@ -153,8 +284,8 @@ mpvc_link()
         ln "$lnops" "$(pwd)/$f" "$BINDIR";
     done
 
-    ln "$lnops" "$BINDIR/mpvc" "$BINDIR/m"
-    ln "$lnops" "$BINDIR/mpvc-fzf" "$BINDIR/mx"
+    (cd "$BINDIR"; ln "$lnops" "mpvc" "m")
+    (cd "$BINDIR"; ln "$lnops" "mpvc-fzf" "mx")
 }
 
 mpvc_install()
@@ -163,11 +294,11 @@ mpvc_install()
     mkdir -p "$BINDIR"
     for script in ${SCRIPT};
     do
-        install -Dvm755 "$(pwd)/$script" "$BINDIR";
+        install -vm755 "$(pwd)/$script" "$BINDIR/"
     done
 
-    ln -sfv "$BINDIR/mpvc" "$BINDIR/m"
-    ln -sfv "$BINDIR/mpvc-fzf" "$BINDIR/mx"
+    (cd "$BINDIR"; ln -sfv "mpvc" "m")
+    (cd "$BINDIR"; ln -sfv "mpvc-fzf" "mx")
 }
 
 mpvc_uninstall()
@@ -184,6 +315,12 @@ mpvc_uninstall()
 
     rm -v "$BINDIR/m"
     rm -v "$BINDIR/mx"
+}
+
+mpvc_list_requirements()
+{
+    echo "# List required deps: $MPVC_INSTALL_TOOLS_REQUIRED"
+    echo "# List recommended deps: $MPVC_INSTALL_TOOLS_RECOMMENDED"
 }
 
 mpvc_check_requirements()
@@ -279,8 +416,46 @@ done
     echo "  [Fish]: Run fish -c fish_update_completions"
 }
 
+mpvc_quickstart_checks()
+{
+    mpvc_config="$MPVC_CONFIG_DIR/mpvc.conf"
+    mpvc_socket="$MPVC_CONFIG_DIR/mpvsocket0"
+
+    # check config & socket perms
+    chmod "640" "$mpvc_config";
+    mpvc_check_user_perms "$mpvc_config" "640";
+    mpvc_check_user_perms "$mpvc_socket" "600"
+
+    case ":$PATH:" in
+        *:"${BINDIR%/}":*)
+            ;;
+        *)
+            echo "⚠️  Note: '$BINDIR' not found in \$PATH. Update your shell config with:"
+            echo "  export PATH=\"\$PATH:$BINDIR\""
+            ;;
+    esac
+
+    case "$TERM" in
+        *-256color)
+            ;;
+        *)
+            echo "⚠️  Note: 'TERM=$TERM', TERM supports $(tput colors || echo 0) colors, Fix with:"
+            echo "  export TERM=xterm-256color"
+            ;;
+    esac
+
+    # check tools are available
+    for f in $SCRIPT;
+    do
+        command -v $(basename $f) >/dev/null
+    done
+
+}
+
 mpvc_quickstart()
 {
+    install_mode=$1
+
     export BINDIR="${BINDIR:-$HOME/bin}"
     if [ ! -d "$BINDIR" ]; then
         echo "# Quickstart: Creating target directory: $BINDIR"
@@ -291,51 +466,43 @@ mpvc_quickstart()
     fi
 
     echo "# Quickstart: Checking for updates..."
-    if ! $SHELL "$0" check-update; then
+    if ! $SH "$0" check-update; then
         echo "❌ Quickstart failed: 'check-update' step encountered an error."
         return 1
     fi
 
     echo "# Quickstart: Fetching/installing files..."
-    if ! $SHELL "$0" fetch-user; then
-        echo "❌ Quickstart failed: 'fetch-user' step encountered an error."
+    if ! $SH "$0" $install_mode; then
+        echo "❌ Quickstart failed: '$install_mode' step encountered an error."
         return 1
     fi
 
     echo "# Quickstart: Fetching/installing manpages..."
-    if ! $SHELL "$0" man-user; then
+    if ! $SH "$0" man-user; then
         echo "❌ Quickstart failed: 'man-user' step encountered an error."
         return 1
     fi
 
     echo "# Quickstart: Fetching/installing shell completion ..."
-    if ! $SHELL "$0" comp-user; then
+    if ! $SH "$0" comp-user; then
         echo "❌ Quickstart failed: 'comp-user' step encountered an error."
         return 1
     fi
 
     echo "# Quickstart: Configuring user directories..."
-    if ! $SHELL "$0" config-user; then
+    if ! $SH "$0" config-user; then
         echo "❌ Quickstart failed: 'config-user' step encountered an error."
         return 1
     fi
 
     echo "# Quickstart: Checking system requirements..."
-    if ! $SHELL "$0" check-reqs; then
+    if ! $SH "$0" check-reqs; then
         echo "❌ Quickstart failed: 'check-reqs' dependency check failed."
         return 1
     fi
 
-    # 4. Path validation check
     echo "# Quickstart: Final checks..."
-    case ":$PATH:" in
-        *:"$BINDIR":*)
-            ;;
-        *)
-            echo "⚠️  Note: '$BINDIR' not found in \$PATH. To fix this, update your shell config with:"
-            echo "  export PATH=\"$BINDIR:\$PATH\""
-            ;;
-    esac
+    mpvc_quickstart_checks
 
     echo ""
     echo "# QuickStart setup completed successfully!"
@@ -346,7 +513,7 @@ mpvc_quickstart_uninstall()
     export BINDIR="${BINDIR:-$HOME/bin}"
 
     echo "# QuickStart: Removing mpvc binaries from $BINDIR..."
-    if ! "$0" uninstall-user; then
+    if ! $SH "$0" uninstall-user; then
         echo "❌ Quickstart failed: 'uninstall-user' step encountered an error."
         return 1
     fi
@@ -375,14 +542,15 @@ usage: $PROGNAME args # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
 
   check-update   : Check for updates
   check-reqs     : Check for required packages
+  list-reqs      : List for required packages
   config         : Fetch mpvc config
   config-user    : Fetch mpvc config to BINDIR=$HOME/bin
   config-sys     : Fetch mpvc config to BINDIR=$PREFIX/bin
   man            : Fetch mpvc manpages
   man-user       : Fetch mpvc manpages to MANDIR=$XDG_DATA_HOME
   man-sys        : Fetch mpvc manpages to MANDIR=$MANDIR
-  comp-user       : Install shell completions from MANDIR=$XDG_DATA_HOME
-  comp-sys        : Install shell completions from MANDIR=$XDG_DATA_HOME
+  comp-user      : Install shell completions from MANDIR=$XDG_DATA_HOME
+  comp-sys       : Install shell completions from MANDIR=$XDG_DATA_HOME
 
   fetch-user     : Fetch to BINDIR=$HOME/bin
   link-user      : Symlink to BINDIR=$HOME/bin
@@ -401,16 +569,14 @@ main()
 {
     if [ $# -lt 1 ]; then usage; fi
 
-    # hack to force SHELL back to POSIX-sh when using non POSIX-sh shells (macOS)
-    case "$SHELL" in *'zsh'|*'fish')
-        echo "$PROGNAME: Warning Forcing SHELL=/bin/sh, current SHELL=$SHELL is not POSIX-sh"; SHELL="/bin/sh";;
-    esac
-
     case "$1" in
-    quickstart)      shift; mpvc_quickstart ;;
+    quickstart)      shift; mpvc_quickstart fetch-user ;;
+    quickstart-ln)   shift; mpvc_quickstart link-user ;;
     quickstart-rm)   shift; mpvc_quickstart_uninstall ;;
+    quickstart-ck)   shift; mpvc_quickstart_checks ;;
 
     version)         shift; mpvc_version;;
+    list-reqs)       shift; mpvc_list_requirements;;
     check-reqs)      shift; mpvc_check_requirements;;
     check-update)    shift; mpvc_check_update;;
     man)             shift; mpvc_man "$@";;
@@ -422,25 +588,26 @@ main()
     install)         shift; mpvc_install "$@";;
     uninstall)       shift; mpvc_uninstall "$@";;
     config)          shift; mpvc_config "$@";;
+    lint)            shift; mpvc_lint "$@";;
 
-    comp-user)        shift; MANDIR="$XDG_DATA_HOME/man/man1" $SHELL "$0" comp;;
-    comp-sys)         shift; MANDIR="$XDG_DATA_HOME/man/man1" $SHELL "$0" man;;
+    comp-user)        shift; MANDIR="$XDG_DATA_HOME/man/man1" $SH "$0" comp;;
+    comp-sys)         shift; MANDIR="$XDG_DATA_HOME/man/man1" $SH "$0" comp;;
 
-    man-user)        shift; MANDIR="$XDG_DATA_HOME/man/man1" $SHELL "$0" man;;
-    man-sys)         shift; MANDIR=${MANDIR} $SHELL "$0" man;;
+    man-user)        shift; MANDIR="$XDG_DATA_HOME/man/man1" $SH "$0" man;;
+    man-sys)         shift; PREFIX=/usr/local $SH "$0" man;;
 
-    config-user)     shift; PREFIX=$HOME $SHELL "$0" config;;
-    config-sys)      shift; PREFIX=/usr/local $SHELL "$0" config;;
+    config-user)     shift; PREFIX=$HOME $SH "$0" config;;
+    config-sys)      shift; PREFIX=/usr/local $SH "$0" config;;
 
-    fetch-user)      shift; PREFIX=$HOME $SHELL "$0" fetch;;
-    fetch-sys)       shift; PREFIX=/usr/local $SHELL "$0" fetch;;
+    fetch-user)      shift; PREFIX=$HOME $SH "$0" fetch;;
+    fetch-sys)       shift; PREFIX=/usr/local $SH "$0" fetch;;
 
-    link-user)       shift; PREFIX=$HOME $SHELL "$0" link;;
-    install-user)    shift; PREFIX=$HOME $SHELL "$0" install;;
-    install-sys)     shift; PREFIX=/usr/local $SHELL "$0" install;;
+    link-user)       shift; PREFIX=$HOME $SH "$0" link;;
+    install-user)    shift; PREFIX=$HOME $SH "$0" install;;
+    install-sys)     shift; PREFIX=/usr/local $SH "$0" install;;
 
-    uninstall-user)  shift; PREFIX=$HOME $SHELL "$0" uninstall;;
-    uninstall-sys)   shift; PREFIX=/usr/local $SHELL "$0" uninstall;;
+    uninstall-user)  shift; PREFIX=$HOME $SH "$0" uninstall;;
+    uninstall-sys)   shift; PREFIX=/usr/local $SH "$0" uninstall;;
 
     *) usage;;
     esac

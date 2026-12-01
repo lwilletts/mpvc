@@ -27,7 +27,7 @@ mpvcap_defaults()
 }
 
 mpvcap_date() { echo "[$(date +%H:%M)]"; }
-mpvcap_pingcheck() { ping -c 5 "$@" | awk 'NR == 2 && /time=/ { sub(":.*time=",": time="); print }'; }
+mpvcap_pingcheck() { for h in "$@"; do ping -c 4 "$h" | awk 'NR == 2 && /time=/ { sub(":.*time=",": time="); print }'; done; }
 mpvcap_btcheck()   { hcitool scan | awk "/$*/ {print}"; }
 
 # autopilot play tracks at random from musicdir each PERIOD secs
@@ -76,7 +76,6 @@ mpvcap_autopilot()
 # autostart checks for device/phone: if present resume audio, otherwise, pause.
 mpvcap_autostart()
 {
-    target="$1"
     ncheck=0
 
     echo "# $PROGNAME $* $MPVC_AP_CMD $MPVC_AP_CHECK PERIOD=$MPVC_AP_PERIOD NCHECK=$MPVC_AP_NCHECK [$MPVC_AP_HOURMIN,$MPVC_AP_HOURMAX]"
@@ -84,7 +83,7 @@ mpvcap_autostart()
     do
         hour=$(date +%_H)
         pause=$(mpvc -q get pause || true)
-        check="$($MPVC_AP_CHECK "$target")"
+        check="$($MPVC_AP_CHECK "$@")"
 
         # Device present/absent
         if [ -n "$check" ]; then
@@ -118,7 +117,7 @@ usage()
 {
     cat <<EOF
 usage: $PROGNAME -[$optflags] args # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
- -i : The IP of the device to detect ping presence for $PROGNAME (*required)
+ -i : The IPs of the device/s to detect ping presence for $PROGNAME (*required)
  -c : The operation cmd to run $PROGNAME (default: $MPVC_AP_CMD [mpvcap_autostart,mpvcap_autopilot])
  -C : The presence check to run $PROGNAME (default: $MPVC_AP_CHECK)
  -p : The number of seconds between ping presence checks (default: $MPVC_AP_PERIOD)
@@ -139,7 +138,7 @@ main()
     do
         case "$flag" in
         h) usage ;;
-        i) ARGS="$OPTARG"; ;;
+        i) ARGS=$OPTARG; ;;
         c) MPVC_AP_CMD="$OPTARG"; ;;
         p) MPVC_AP_PERIOD="$OPTARG"; ;;
         n) MPVC_AP_NCHECK="$OPTARG"; ;;
@@ -152,7 +151,7 @@ main()
 
     [ -z "${ARGS:-}" ] && usage "Error: No -i option provided (required)"
     case "$MPVC_AP_CMD" in
-    mpvcap_autostart) mpvcap_autostart "$ARGS" ;;
+    mpvcap_autostart) mpvcap_autostart $ARGS ;;
     mpvcap_autopilot) mpvcap_autopilot "$ARGS" ;;
     *) usage ;;
     esac

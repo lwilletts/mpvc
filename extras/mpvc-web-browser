@@ -28,10 +28,14 @@ html_body_open()
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title> 🎧$(hostname) mpvc browser</title>
     <style>
-        body { font-family: monospace, sans-serif; font-size: 0.8rem; background: #121212; color: #e0e0e0; margin: 0; padding: 15px 4px; }
+        body { font-family: Arial, sans-serif, monospace; font-size: 0.8rem; background: #121212; color: #e0e0e0; margin: 0; padding: 15px 4px; }
         .browser { max-width: 99%; margin: 0 auto; }
-        .dir-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #333; padding-bottom: 8px; margin-bottom: 10px; }
-        .dir-header div { display: flex; flex-wrap: wrap; }
+        .inline { display: inline; }
+
+        .dir-header { justify-content: space-between; align-items: center; border-bottom: 1px solid #333; padding-bottom: 8px; margin-bottom: 10px; }
+        .path-row { padding: 4px 2px 6px 2px; font-size: 0.9rem; }
+        .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding-top: 4px; }
+
         .btn-action { display: flex; background: #333; color: #fff; padding: 4px 4px; margin: 2px 2px; border-radius: 4px; font-weight: bold; font-size: 0.8rem; white-space: nowrap; text-decoration: none; min-height: 10px; min-width: 10px; align-items: center; flex-shrink: 0; }
         .btn-action:active { background: #2471a3; }
         .search-container { margin: 10px 0 15px 0; width: 100%; }
@@ -45,11 +49,12 @@ html_body_open()
         a { color: #3498db; text-decoration: none; }
         .row { display: flex; justify-content: space-between; align-items: center; padding: 4px 4px; border-bottom: 1px solid #555; }
         .folder-link { font-weight: bold; color: #f1c40f; display: block; width: 100%; padding: 4px 0; }
+        .dir-name { padding-right: 15px; word-break: break-all; flex-grow: 1; }
         .file-name { padding-right: 15px; word-break: break-all; flex-grow: 1; }
-        button.btn-compact { background: #27ae60; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; min-width: 24px; min-height: 24px; font-size: 1.0rem; padding: 0; display: flex; justify-content: center; align-items: center; flex-shrink: 0; }
+        button.btn-compact { background: #444; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer; min-width: 24px; min-height: 24px; font-size: 1.0rem; padding: 0; display: flex; justify-content: center; align-items: center; flex-shrink: 0; }
         button.btn-compact:active  { background: #219653; }
         button.btn-compact:visited { background: #2762ae; }
-        .back-btn { display: inline-block; margin-bottom: 15px; padding: 8px 12px; background: #333; border-radius: 4px; color: #fff; }
+        .itemlist-current { font-weight: bold; }
 
         /* Base link styles (removes default blue and forces smooth transitions) */
         a { color: #3498db; text-decoration: none; transition: color 0.2s ease; }
@@ -61,9 +66,10 @@ html_body_open()
         a:hover, a:focus { color: #5dade2; text-decoration: underline; }
         a.folder-link:hover, a.folder-link:focus { color: #f4d03f; text-decoration: underline; }
 
-        /* Styling for the back button to keep it neutral */
-        .back-btn { display: inline-block; margin-bottom: 15px; padding: 8px 12px; background: #333; border-radius: 4px; color: #fff; }
-        .back-btn:hover { background: #444; color: #fff; text-decoration: none; }
+        .file-row { display: flex; align-items: center; justify-content: border-bottom: 1px solid #222; border-radius: 4px; transition: background-color 0.1s ease; }
+        .file-row:hover, .dir-row:hover { background-color: #1e1e24; }
+        .file-actions { display: flex; gap: 6px; flex-shrink: 0; }
+        @media (hover: none) { .file-actions { opacity: 1; } }
     </style>
 </head>
 <body>
@@ -71,17 +77,25 @@ html_body_open()
 
 <!-- Directory Header Panel -->
 <div class='dir-header'>
-    <div>
+    <div class='path-row'>
     <strong>
+        <a href="/" title=''>#</a>
         <a href="" title='Reload (ProTip: accesskey=r)' accesskey=r>&gt;</a>
-        <a href=/>/</a> ${REQ_DIR#/}
+        <a href="?browser&mode=media&dir=/">/</a>
+        ${REQ_DIR#/}
     </strong>
     </div>
-    <div>
+
+    <div class='controls-row'>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+replay')" title="Replay track">🔄</a>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+prev')" title="Prev track">⏮️</a>
         <a class='btn-action' onclick="request('$PROGNAME?mpvc+next')" title="Next track">⏭️</a>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+cprev')" title="Prev chapter">⏫</a>
         <a class='btn-action' onclick="request('$PROGNAME?mpvc+cnext')" title="Next chapter">⏬</a>
         <a class='btn-action' onclick="request('$PROGNAME?mpvc+toggle')" title="Toggle playback (ProTip: accesskey=t)" accesskey=t>⏯️</a>
-        <a class='btn-action' onclick="request('$PROGNAME?mpvc+cycle-volume')" title="Cycle Volume">🔊</a>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+cycle-volume')" title="Cycle Volume">🔈</a>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+volume-down')" title="Volume Down">🔉</a>
+        <a class='btn-action' onclick="request('$PROGNAME?mpvc+volume-up')" title="Volume Up">🔊</a>
     </div>
 </div>
 
@@ -91,20 +105,20 @@ html_body_open()
     <input type='hidden' name='browser'>
 
     <select id='libMode' name=mode class='flex-fixed' onchange=this.form.submit() title='Mode (ProTip: accesskey=m)' accesskey=m>
-    <option value=playlist>  Playlist
-    <option value=chapters>  Chapters
-    <option value=equalizer> Equalizer
+    <option value=playlist      title='Current Playlist'>Playlist</option>
+    <option value=chapters      title='Internal Track Marks'>Chapters</option>
+    <option value=equalizer     title='Audio Controls'>Equalizer</option>
 
-    <option value=media>        Media
-    <option value=yewtube>      YewtuBe
-    <option value=stash>        Stash
-    <option value=feeds>        Feeds
+    <option value=stash         title='Saved Stashes'>Stash</option>
+    <option value=media         title='Local Media'>Media</option>
+    <option value=beets         title='Music Metadata Search'>Beets</option>
+    <option value=yewtube       title='YouTube Search'>YewtuBe</option>
 
-    <option value=somafm>       SomaFM
-    <option value=radioparadise>    RadioParadise
-    <option value=customfeed>       CustomFeed
-    <option value=video>        Video
-    <option value=volume>       Volume
+    <option value=feeds         title='Feeds Stream'>Feeds</option>
+    <option value=ntsr          title='Radio Stream'>NTSRadio</option>
+    <option value=somafm        title='Radio Stream'>SomaFM</option>
+    <option value=radioparadise title='Radio Stream'>RadioParadise</option>
+    <option value=customfeed    title='Custom Feeds'>CustomFeed</option>
     </select>
 
     <input type='text' id='libSearch' name='filter' class='flex-grow' oninput='filterFiles()' onkeydown='filterKeyDown(event)' placeholder='🔍 Type to filter items ...' autocomplete='off' title='Search (ProTip: accesskey=s)' accesskey=s>
@@ -134,11 +148,12 @@ function filterFiles()
     });
 }
 
-function filterKeyDown()
+function filterKeyDown(event)
 {
     const elem = document.getElementById('libMode')
     const form = document.getElementById('filterForm')
-    if(elem && elem.vaue == 'remote' && event.key === 'Enter')
+    const dosubmit = ['beets', 'yewtube'].includes(elem?.value);
+    if(elem && dosubmit && event.key === 'Enter')
     {
         // submit to let mpvc-fzf search action populate results
         form.submit()
@@ -201,7 +216,7 @@ write_request()
 
     #printf "HTTP/1.0 200 OK\r\n"
     printf "Status: 200 OK\r\n"
-    printf "Content-Type: $mime; charset=utf-8\r\n"
+    printf "Content-Type: %s; charset=utf-8\r\n" "$mime"
     printf "Content-Length: %d\r\n" "$byte_count"
     printf "Connection: close\r\n\r\n"
 
@@ -259,13 +274,18 @@ handle_action()
     itemn=$(echo "$item" | awk '{print $NF}')
 
     case "$action" in
-    stash-apply)    "$MPVC" -q stash apply "$itemn" ;;
-    stash-append)   "$MPVC" -q stash append "$itemn" ;;
-    equalizer-load) "$MPVC-equalizer" load "$item" ;;
-    playlist-play)  "$MPVC" -q play "$item1" ;;
-    playlist-add)   "$MPVC" -q add "$item1" ;;
-    playlist-rm)    "$MPVC" -q rm "$item1" ;;
-    chapter-play)   "$MPVC" -q chapter-play "$item1" ;;
+    stash-apply)        "$MPVC" -q stash apply "$itemn" ;;
+    stash-append)       "$MPVC" -q stash append "$itemn" ;;
+    equalizer-load)     "$MPVC-equalizer" load "$item" ;;
+    playlist-now)       "$MPVC" -q playnow "$item" ;;
+    playlist-now1)      "$MPVC" -q playnow "$item1" ;;
+    playlist-add)       "$MPVC" -q add "$item" ;;
+    playlist-add1)      "$MPVC" -q add "$item1" ;;
+    playlist-fetch)     "$MPVC-fzf" fetch "$item" ;;
+    playlist-fetch1)    "$MPVC-fzf" fetch "$item1" ;;
+    playlist-play)      "$MPVC" -q play "$item1" ;;
+    playlist-rm)        "$MPVC" -q rm "$item1" ;;
+    chapter-play)       "$MPVC" -q chapter-play "$item1" ;;
     esac
 
     # Fast-path exit for asynchronous background JavaScript requests
@@ -275,143 +295,191 @@ handle_action()
     fi
 }
 
+# Run "$@" without injection
+run_split_cmd() {
+    # Runs in sub-shell (), disable globbing, splits string $1, enables globbing, and executes
+    (
+        set -f
+        set -- $1
+        set +f
+        "$@"
+    )
+}
+
 # Generate HTML listings
 handle_listing()
 {
     ENC_CURRENT_DIR=$(printf '%s' "$REQ_DIR" | sed 's/ /%20/g')
 
-    dir_list=$(set +f; for d in "$RESOLVED_PATH"/*/; do if [ -d "$d" ]; then printf '%s\n' "$d"; fi; done)
-    fil_list=$(set +f; for d in "$RESOLVED_PATH"/*;  do if [ -f "$d" ]; then printf '%s\n' "$d"; fi; done)
-
-    item_list=$(
-    for item in "." ".." $dir_list $fil_list;
+    dir_list=$(
+    set +f
+    for item in "." ".." "$RESOLVED_PATH"/*
     do
         name=$(basename "${item}")
-        case "$name" in .);; ..);; .*) continue ;; esac
         enc_dir=$(printf '%s/%s' "$REQ_DIR" "$name" | tr -s '/' | sed 's/ /%20/g')
-
+        case "$name" in .) ;; ..) ;; .*) continue ;; esac
         # Handle subdirectories
         if [ -d "$item" ]; then
-            echo "
-            <div class='row dir-row'>
-                <span class='dir-name'>
-                    <a href='$PROGNAME?browser&dir=${enc_dir}' class='folder-link'>📁 ${name}/</a>
-                </span>
-                <form action='$PROGNAME?browser&mode=$mode&action=playlist-add' method='POST' style='display:inline;'>
-                    <button type='submit' class='btn-compact'>+</button>
-                    <input type='hidden' name='item' value=$item>
-                </form>
-            </div>"
+            name=$(basename "${item}")
+            echo "<div class='row dir-row'>"
+            echo "<span class='dir-name'><a href='$PROGNAME?browser&mode=media&dir=${enc_dir}' class='folder-link'>📁 ${name}/</a></span>"
+            handle_generic_action "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
+            echo "</div>"
         fi
+    done
+    )
+
+    file_list=$(
+    set +f
+    for item in "$RESOLVED_PATH"/*
+    do
+        name=$(basename "${item}")
+        case "$name" in .) ;; ..) ;; .*) continue ;; esac
         # Handle files: audio / non-audio
         if [ -f "$item" ]; then
             media_file="${MEDIA_URL}${item##"$MEDIA_ROOT"}"
             case "$name" in
             *.mp3|*.flac|*.m4a|*.ogg|*.opus|*.wav|*.mp4|*.mkv|*.webm|*webp)
-                echo "
-                <div class='row file-row'>
-                    <span class='file-name'><a href='${media_file}'>🎵${name}</a></span>
-                    <form action='$PROGNAME?browser&mode=$mode&action=playlist-add' method='POST' style='display:inline;'>
-                        <button type='submit' class='btn-compact'>+</button>
-                        <input type='hidden' name='item' value=$item>
-                    </form>
-                </div>"
+                echo "<div class='row file-row'>"
+                echo "<span class='file-name'><a href='${media_file}'>🎵${name}</a></span>"
+                handle_generic_action "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
+                echo "</div>"
                 ;;
             *)
                 echo "
                 <div class='row file-row'>
                     <span class='file-name'><a href='${media_file}'>📄${name}</a></span>
                 </div>"
+                ;;
             esac
         fi
     done
     )
 
     HTML_BODY=$(html_body_open)
-    HTML_BODY="${HTML_BODY}${item_list}"
+    HTML_BODY="${HTML_BODY}${dir_list}${file_list}"
     HTML_BODY="${HTML_BODY}$(html_body_close)"
 
     # Handle the request
     write_request "$HTML_BODY" "text/html"
 }
 
+handle_beets()
+{
+    filter=$(gup 'filter=[^&]*' "$QUERY_STRING")
+    handle_generic "beet ls -p -- ${filter}" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
+}
+
 handle_stash()
 {
-    handle_generic "$MPVC stash ls" "$PROGNAME?browser&action=stash-apply"
+    handle_generic "$MPVC stash ls" "" "stash-apply:▶️:btn-compact" "stash-append:➕:btn-compact"
 }
 
 handle_playlist()
 {
-    handle_generic "$MPVC fullplaylist" "$PROGNAME?browser&action=playlist-play"
+    handle_generic "$MPVC fullplaylist" "ANSI_CURR" "playlist-play:▶:btn-compact" "playlist-rm:🚫:btn-compact"
 }
 
 handle_chapters()
 {
-    handle_generic "$MPVC chapter-list-nr" "$PROGNAME?browser&action=chapter-play"
+    handle_generic "$MPVC chapter-list-nr" "ANSI_CURR" "chapter-play:▶️:btn-compact"
 }
 
 handle_equalizer()
 {
-    handle_generic "$MPVC-equalizer preset-list" "$PROGNAME?browser&action=equalizer-load"
+    current=$("$MPVC-equalizer" preset-curr)
+    handle_generic "$MPVC-equalizer preset-list" "$current" "equalizer-load:▶️:btn-compact"
 }
 
 handle_feeds()
 {
-    handle_generic "$MPVC-fzf feed" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "$MPVC-fzf feed" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
 }
 
 handle_yewtube()
 {
     filter=$(gup 'filter=[^&]*' "$QUERY_STRING")
-    handle_generic "$MPVC-fzf search $filter" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "$MPVC-fzf search $filter" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact" "playlist-fetch1:📥:btn-compact"
 }
 
-handle_remote()
+handle_ntsr()
 {
-    filter=$(gup 'filter=[^&]*' "$QUERY_STRING")
-    handle_generic "$MPVC-fzf search $filter" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "mpvc_csv $MPVC-fzf ntsr-raw" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
 }
 
 handle_somafm()
 {
-    handle_generic "mpvc_csv $MPVC-fzf somafm-raw" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "mpvc_csv $MPVC-fzf somafm-raw" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
 }
 
 handle_radioparadise()
 {
-    handle_generic "mpvc_csv $MPVC-fzf rp-raw" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "mpvc_csv $MPVC-fzf rp-raw" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
 }
 
 handle_customfeed()
 {
-    handle_generic "mpvc_csv $MPVC-fzf custom-raw" "$PROGNAME?browser&action=playlist-add"
+    handle_generic "mpvc_csv $MPVC-fzf custom-raw" "" "playlist-now1:▶️:btn-compact" "playlist-add1:➕:btn-compact"
 }
 
 handle_generic()
 {
     cmdlist="$1"
-    cmdaction="$2"
+    itemcurr="${2:-}"
+    shift 2
 
-    items=$(
-        $cmdlist |
-        while IFS= read -r item;
-        do
-            echo "<div class='row file-row'>
-                <span class='file-name'> 📝 ${item} </span>
-                <form action='${cmdaction}&mode=$mode' method='POST' style='display:inline;'>
-                    <button type='submit' class='btn-compact'>+</button>
-                    <input type='hidden' name='item' value='$item'>
-                </form>
-            </div>"
-        done
-    )
+    printf 'Status: 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n'
+    html_body_open
 
-    HTML_BODY=$(html_body_open)
-    HTML_BODY="${HTML_BODY}${items}"
-    HTML_BODY="${HTML_BODY}$(html_body_close)"
+    run_split_cmd "$cmdlist" | awk -v prog="$PROGNAME" -v mode="$mode" -v curr="$itemcurr" -v actions="$*" '
+    BEGIN {
+        n = split(actions, act_arr, " ")
+        for (i = 1; i <= n; i++) {
+            split(act_arr[i], parts, ":")
+            p_pref[i] = parts[1]
+            p_icon[i] = parts[2]
+            p_cls[i]  = (parts[3] != "" ? parts[3] : "btn-compact")
+        }
+    }
+    {
+        row_cls = "row file-row"
+        if (curr == "ANSI_CURR" && index($0, "\033[7m") > 0) {
+            row_cls = row_cls " itemlist-current"
+        }
+        gsub(/\033\[[0-9;]*m/, "", $0)
+        if (curr != "" && curr != "ANSI_CURR" && index($0, curr) > 0) {
+            row_cls = row_cls " itemlist-current"
+        }
+        esc = $0
+        gsub(/\x27/, "\\&#39;", esc)
+        printf "<div class=\x27%s\x27>\n  <span class=\x27file-name\x27> 📝 %s </span>\n", row_cls, $0
+        for (i = 1; i <= n; i++) {
+            printf "  <form action=\x27%s?browser&mode=%s&action=%s\x27 method=\x27POST\x27 class=\x27inline\x27>\n", prog, mode, p_pref[i]
+            printf "    <button type=\x27submit\x27 class=\x27%s\x27 title=\x27%s\x27>%s</button>\n", p_cls[i], p_pref[i], p_icon[i]
+            printf "    <input type=\x27hidden\x27 name=\x27item\x27 value=\x27%s\x27>\n", esc
+            printf "  </form>\n"
+        }
+        print "</div>"
+    }'
 
-    # Handle the request
-    write_request "$HTML_BODY" "text/html"
+    html_body_close
+}
+
+
+handle_generic_action()
+{
+    for action_cfg in "$@";
+    do
+        act_prefix="${action_cfg%%:*}"
+        _rest="${action_cfg#*:}"
+        act_emoji="${_rest%%:*}"
+        act_class="${_rest#*:}"
+
+        echo "  <form action='$PROGNAME?browser&mode=$mode&action=${act_prefix}' method='POST' class='inline'>"
+        echo "      <button type='submit' class='${act_class:-btn-compact}' title='${act_prefix}'>${act_emoji}</button>"
+        echo "      <input type='hidden' name='item' value='${item}'>"
+        echo "  </form>"
+    done
 }
 
 mpvc_browser()
@@ -431,11 +499,12 @@ mpvc_browser()
     stash)          handle_stash ;;
     equalizer)      handle_equalizer ;;
 
+    beets)          handle_beets ;;
     feeds)          handle_feeds ;;
+    ntsr)           handle_ntsr ;;
     somafm)         handle_somafm ;;
     radioparadise)  handle_radioparadise ;;
     customfeed)     handle_customfeed ;;
-    remote)         handle_remote ;;
     esac
 }
 
@@ -444,8 +513,9 @@ mpvc_csv()   { "$@" | sed 's/;/ /g'; }
 
 mpvc_html()  { echo "Content-Type: text/html";  echo "Connection: close"; echo; echo "$@"; }
 mpvc_strip() { sed '/\x1b\[7m/ { s|\x1b\[7m||; s| |+|; }; s|\x1b\[0m||;'; }
-mpvc_redir() { if [ -n "$1" ] && [ "$1" != "null" ]; then mpvc_html '<meta http-equiv=refresh content="0.1;url='$1'" />'; fi; }
-mpvc_split() { for i in $@; do echo "$i"; done; }
+mpvc_redir() { if [ -n "$1" ] && [ "$1" != "null" ]; then mpvc_html '<meta http-equiv=refresh content="0.05;url='$1'" />'; fi; }
+
+mpvc_stream() { printf 'Status: 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n'; exec "$MPVC" --nocolor "$@"; }
 
 usage()
 {
@@ -468,19 +538,29 @@ main()
 
         browser*)               mpvc_browser ;;
 
-        now-short)              mpvc_redir "$($MPVC-fzf now short)" ;;
-        lyrics)                 mpvc_redir "$($MPVC-fzf Lyrics '')" ;;
-        thumbnail64)            mpvc_redir "$($MPVC-fzf thumbnail64)" ;;
-        filename)               mpvc_redir "$($MPVC filename current full)" ;;
+        now-short)              mpvc_redir "$("$MPVC-fzf" now short)" ;;
+        lyrics)                 mpvc_redir "$("$MPVC-fzf" Lyrics '')" ;;
+        thumbnail64)            mpvc_redir "$("$MPVC-fzf" thumbnail64)" ;;
+        filename)               mpvc_redir "$("$MPVC" filename current full)" ;;
         #related)               write_request "$($MPVC-fzf \"$($MPVC get media-title)\")" "text/plain" ;;
 
-        mpvc+status)            write_request "$($MPVC status | mpvc_strip)" "text/plain" ;;
-        mpvc+playlist)          write_request "$($MPVC playlist | mpvc_strip)" "text/plain" ;;
-        mpvc+chapter-list)      write_request "$($MPVC chapter-list-nr | mpvc_strip)" "text/plain" ;;
+        mpvc+status)            mpvc_stream  status ;;
+        mpvc+playlist)          mpvc_stream  playlist ;;
+        mpvc+chapter-list)      mpvc_stream  chapter-list-nr ;;
+        mpvc+metadata)          mpvc_stream  metadata ;;
 
-        mpvc-fzf[+\ ]*)         write_request "$(${MPVC%/*}/$(mpvc_split "$@"))" "text/plain" ;;
-        mpvc-equalizer[+\ ]*)   write_request "$(${MPVC%/*}/$(mpvc_split "$@"))" "text/plain" ;;
-        mpvc[+\ ]*)             write_request "$(${MPVC%/*}/$(mpvc_split "$@"))" "text/plain" ;;
+        mpvc+toggle)            mpvc_stream  toggle ;;
+        mpvc+next)              mpvc_stream  next ;;
+        mpvc+prev)              mpvc_stream  prev ;;
+        mpvc+cnext)             mpvc_stream  cnext ;;
+        mpvc+cprev)             mpvc_stream  cprev ;;
+        mpvc+replay)            mpvc_stream  replay ;;
+
+        mpvc+cycle-volume)      mpvc_stream  cycle-volume ;;
+        mpvc+volume-down)       mpvc_stream  volume -5 ;;
+        mpvc+volume-up)         mpvc_stream  volume +5 ;;
+
+        mpvc*)                  write_request "Status: 403 Forbidden" "text/plain" ;;
     esac
 }
 

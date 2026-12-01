@@ -46,9 +46,10 @@ usage: $PROGNAME opts # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
  -r | --remove | rm       : Remove media by id from playlist (see searchrm for rm by title)
  -s | --stop | stop       : Always stop playback.
  -P | --play | play       : Always start playback.
- -p | --toggle            : Toggle playback.
-      --repeat | repeat   : Loop the playlist.
-      --single | single   : Loop a single file.
+ -m | (--)mute            : Toggle sound.
+ -p | (--)toggle          : Toggle playback.
+    | (--)repeat          : Loop the playlist.
+    | (--)single          : Loop a single file.
     | --next | next       : Jump to next entry in the playlist
     | --prev | prev       : Jump to previous entry in the playlist
  -i | --playlist          : Print filenames of tracks to fit within terminal.
@@ -71,14 +72,13 @@ EOF
  -c | --crop              : Clear the playlist except for the media currently playing.
  -l | --loop              : Loop currently playing playlist.
  -L | --loopfile          : Loop currently playing file.
- -m | --mute              : Toggle sound.
  -t | --seek              : Increase/decrease playback time relatively, accepts % values.
     | --seekrand          : Set a random playback time.
  -T | --time              : Set absolute playback time.
  -x | --speed             : Increase/decrease speed relative to the current speed.
  -X | --speedval          : Set absolute speed.
  -z | --shuffle           : Toggle the shuffle property
- -I | --images            : Enable adding of images to the queue.
+    | --images            : Enable adding of images to the queue.
     | --color             : Enable color (NO_COLOR=)
     | --nocolor           : Disable color (NO_COLOR=true)
  -k | --kill              : Kill the mpv process controlling the given socket.
@@ -230,16 +230,12 @@ mpvc_config()
 {
     mpvc_defaults
     # if not present, create config dir
-    if [ ! -d "$MPVC_CONFIG_DIR" ]; then mkdir -p "$MPVC_CONFIG_DIR"; fi
-    if [ ! -d "$MPVC_CACHE_DIR" ]; then mkdir -p "$MPVC_CACHE_DIR"; fi
-    if [ ! -d "$MPVC_STASH_DIR" ]; then mkdir -p "$MPVC_STASH_DIR"; fi
-    if [ ! -d "$MPVC_PLAYLIST" ]; then mkdir -p "$MPVC_PLAYLIST"; fi
+    [ -d "$MPVC_PLAYLIST" ] && [ -d "$MPVC_STASH_DIR" ] && [ -d "$MPVC_CACHE_DIR" ] || \
+        mkdir -p "$MPVC_CONFIG_DIR" "$MPVC_CACHE_DIR" "$MPVC_STASH_DIR" "$MPVC_PLAYLIST"
     # if not present, create config files
     if [ ! -e "$MPVC_CURL_CACHE" ]; then true > "$MPVC_CURL_CACHE"; fi
     # if present load user config
     if [ -r "$MPVC_CONFIG" ] && [ -O "$MPVC_CONFIG" ]; then
-        chmod "640" "$MPVC_CONFIG";
-        mpvc_check_user_perms "$MPVC_CONFIG" "640";
         # shellcheck source=docs/config/mpvc.conf
         . "$MPVC_CONFIG"
     else
@@ -339,16 +335,17 @@ mpvc_socklist_active() {
 }
 
 mpvc_json_esc() {
-    if command -v gojq >/dev/null 2>&1; then
-        printf '%s' "$1" | gojq -Rs .
-    else
-        # POSIX fallback: \ and " escaped; tab/CR handled; embedded newlines -> \n
-        printf '%s' "$1" | awk '
+    case "$1" in
+        *[!a-zA-Z0-9_./:-]*|'')
+            printf '%s' "$1" | awk '
             BEGIN { ORS=""; print "\"" }
-            { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t");  gsub(/\r/, "\\r"); if (NR > 1) print "\\n"; print }
-            END { print "\"" }
-        '
-    fi
+            { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r"); if (NR > 1) print "\\n"; print }
+            END { print "\"" }'
+            ;;
+        *)
+            printf '"%s"' "$1"
+            ;;
+    esac
 }
 
 mpvc_sockecho() { echo "$@" | mpvc_sockrepl; }
@@ -400,30 +397,35 @@ mpvc_get_tracklist() {
     QUIETFLAG=true
 }
 
+mpvc_pretty_json() {
+    grep -Eo '"[^"]*" *(: *([0-9]*|"[^"]*")[^{}\["]*|,)?|[^"\]\[\}\{]*|\{|\},?|\[|\],?|[0-9 ]*,?'
+}
+
 mpvc_get_tracklist_json() {
-    mpvc_getr "track-list" |
-        grep -Eo '"[^"]*" *(: *([0-9]*|"[^"]*")[^{}\["]*|,)?|[^"\]\[\}\{]*|\{|\},?|\[|\],?|[0-9 ]*,?'
+    mpvc_getr "track-list" | mpvc_pretty_json
     QUIETFLAG="true"
 }
 
 mpvc_get_playlist_json() {
-    mpvc_getr "playlist" |
-        grep -Eo '"[^"]*" *(: *([0-9]*|"[^"]*")[^{}\["]*|,)?|[^"\]\[\}\{]*|\{|\},?|\[|\],?|[0-9 ]*,?'
+    mpvc_getr "playlist" | mpvc_pretty_json
     QUIETFLAG="true"
 }
 
 mpvc_get_playlist_once() {
-    mpvc_get_playlist_json |
-        sed -n 's|"filename":"\(.*\)",*|\1|p' |
-        awk -v numbered="${1:-}" '
-        {
-            gsub("^[ \t]*", " ")
+    mpvc_getr "playlist" | awk -v numbered="${1:-}" '
+    {
+        while (match($0, /"filename":"([^"\\]|\\.)*"/)) {
+            fn = substr($0, RSTART + 12, RLENGTH - 13)
+            gsub(/\\"/, "\"", fn)
+            gsub(/\\\\/, "\\", fn)
+            gsub(/\\\//, "/", fn)
             if (length(numbered) > 0)
-                printf "%2d %s\n", NR-1, $0
+                printf "%2d %s\n", n++, fn
             else
-                print
+                print fn
+            $0 = substr($0, RSTART + RLENGTH)
         }
-    '
+    }'
 }
 
 # fn args: $1: filename $2: full path flag to skip basename
@@ -434,7 +436,7 @@ mpvc_get_playlist_filename() {
     filename=$(mpvc_get "playlist/$lid/filename")
     result=$filename
     if [ "$full" != "full" ]; then result=$(mpvc_ytquery "$filename"); fi
-    result="${result:-${filename%%*/}}"
+    result="${result:-${filename##*/}}"
     echo "$result"
 }
 
@@ -444,16 +446,21 @@ mpvc_get_playlist() {
 
     if [ "$mode" = "numbered" ]; then
         mpvc_get_playlist_once "$mode"; return
+    elif [ "$mode" = "full" ]; then
+        if [ -z "${NO_COLOR:-}" ]; then lpos=$(mpvc_get playlist-pos); fi
+        cols=120
+        firstlast="0 999999"
+    else
+        lpos=$(mpvc_get playlist-pos)
+        lcount=$(mpvc_get playlist-count)
+        cols=$(mpvc_tty_cols)
+        if [ -z "$lcount" ]; then return; fi
+        if [ -z "$cols" ]; then return; fi
+        firstlast=$(mpvc_get_terminal_height "$lpos" "$lcount")
     fi
 
-    lpos=$(mpvc_get playlist-pos)
-    lcount=$(mpvc_get playlist-count)
-    cols=$(mpvc_tty_cols)
-    if [ -z "$lcount" ]; then return; fi
-    if [ -z "$cols" ]; then return; fi
-    firstlast=$(mpvc_get_terminal_height "$lpos" "$lcount")
     mpvc_get_playlist_once |
-        awk -v mpvc="$0" -v lpos="$lpos" -v cols=$cols -v firstlast="$firstlast" -v istrunc="$MPVC_PLAYLIST_TRUNC" \
+        awk -v mpvc="$0" -v lpos="${lpos:-}" -v cols="${cols:-}" -v firstlast="${firstlast:-}" -v istrunc="$MPVC_PLAYLIST_TRUNC" \
         '
         BEGIN {
             # truncate lines x cols when interactive (configurable)
@@ -522,20 +529,16 @@ mpvc_get_playlist() {
     QUIETFLAG="true"
 }
 
+# buffer stdin: to save the whole stdin in one piece at once
+mpvc_buffer_stdin()
+{
+    cat;
+}
+
 # saves playlist to file but with no path checking. we live dangerously
 mpvc_save_playlist() {
     mpvc_get_playlist_once
     QUIETFLAG="true"
-}
-
-# $buffer stdin: to save the whole stdin in one piece at once
-mpvc_buffer_stdin()
-{
-    nl='
-'
-    buffer=""
-    while read -r line; do buffer="${buffer}${nl}${line}"; done
-    echo "$buffer"
 }
 
 # loads a playlist from stdin.
@@ -697,6 +700,7 @@ mpvc_play_next() {
     for f in "$@";
     do
         mpvc_move_track "$lid_last" "$lid_next"
+        lid_next="$(( $lid_next + 1 ))"
     done
 }
 
@@ -773,19 +777,19 @@ mpvc_toggle_loop() {
 }
 
 mpvc_set_volume() {
+    volume=${1:-}; volume=${volume%%%}
     volumemax=$(mpvc_get volume-max)
     if [ -z "$volumemax" ]; then return; fi
-    if [ -n "$1" ] && [ "${1%.*}" -ge "${volumemax%.*}" ]; then
+    if [ -n "$volume" ] && [ "${volume%.*}" -gt "${volumemax%.*}" ]; then
         QUIETFLAG="true"
         warn "$PROGNAME: Error: volume $1 above volume-max"
         return
     fi
-    case "${1:-}" in
+    case "${volume:-}" in
         '') die 1 "$PROGNAME: Error: Missing volume." ;;
-        +*) mpvc_add "volume" "$1" ;;
-        -*) mpvc_add "volume" "$1" ;;
-        *%) mpvc_set "volume" "${1%%%}";;
-        *)  mpvc_set "volume" "$1" ;;
+        +*) mpvc_add "volume" "$volume" ;;
+        -*) mpvc_add "volume" "$volume" ;;
+        *)  mpvc_set "volume" "$volume" ;;
     esac
 }
 
@@ -917,10 +921,11 @@ mpvc_chapter_search_play()
 
 ## Formatting and Printing Functions ##########################################
 
-# formats and prints according to $MPVC_FMTSTR
-mpvc_print_status() {
-    # not that nice, in fact way more ugly, but also way faster
-    F=$(echo "$MPVC_FMTSTR" |
+# formats and prints according to "$1" ($MPVC_FMTSTR)
+mpvc_status() {
+    fmtstr="${1:-"$MPVC_FMTSTR"}"
+    trunclen="${2:-0}"
+    F=$(echo "$fmtstr" |
         awk '
         {
             split("year genre album icy-title comment volume volume-max working-directory mute shuffle filename path height width playback-time ab-loop-[ab] speed force-window video screen aspect idle fullscreen chapter chapters =chapter", RE)
@@ -938,16 +943,16 @@ mpvc_print_status() {
             gsub("%videolofi%", "${!video==no:V📀}${?video==no:v🎧}${!video:NA}")
 
             gsub("%status%", "${?pause==yes:pause}${?pause==no:play}${!pause:NA}");
-            gsub("%title%", "${media-title}")
+            gsub("%title%", "${media-title:no-media}")
             gsub("%artist%", "${?metadata/by-key/artist:${metadata/by-key/artist}}${!metadata/by-key/artist:NA}")
             gsub("%albumartist%", "${?metadata/by-key/album:${metadata/by-key/album}}${!metadata/by-key/album:NA}")
-            gsub("%percentage%", "${percent-pos}")
+            gsub("%percentage%", "${percent-pos:no-pos}")
             gsub("%repeat%", "${loop-playlist}")
             gsub("%single%", "${loop-file}")
             gsub("%abloop%", "${!ab-loop-a==no:yes}${?ab-loop-a==no:no}${!ab-loop-a:NA}")
             gsub("%frame%", "${estimated-frame-number}")
-            gsub("%remaining%", "${playtime-remaining}")
-            gsub("%length%", "${duration}")
+            gsub("%remaining%", "${playtime-remaining:no-playtime}")
+            gsub("%length%", "${duration:no-dur}")
             gsub("%time%", "${playback-time}")
             gsub("%precisetime%", "${playback-time}")
             gsub("%playlistlength%", "${playlist-count}")
@@ -957,20 +962,23 @@ mpvc_print_status() {
         }
         '
     )
-    # trim/replace times: 00:01:59 -> 01:59
+    # trim/replace times: 00:01:59 -> 01:59 # trunc only %title% # XXX
     mpvc_cmd "expand-text" "${F}" |
-        awk '
+        awk -v tlen=$trunclen '
             BEGIN{ isgawk = PROCINFO["platform"]; cr = isgawk ? "\\r" : "\\\\r"; }
-            { gsub(" "cr,"\n"); gsub(" -?00:", " "); gsub("/00:", "/"); print }'
+            {
+                gsub(" "cr,"\n"); gsub(" -?00:", " "); gsub("/00:", "/");
+                print (tlen > 0 && length($0) > tlen) ? substr($0, 1, tlen-3) "..." : $0;
+            }'
 }
 
-mpvc_print_status_final() {
+mpvc_status_final() {
     if [ "$QUIETFLAG" = "true" ]; then return; fi
     # catches if mpv is idle or not
     case "$(mpvc_get idle-active)" in
     "true") warn "MPV on ${MPVC_SOCKET##"$HOME/"} is currently idle."; return;;
     esac
-    mpvc_print_status
+    mpvc_status "$MPVC_FMTSTR"
 }
 
 ## Misc Functions #############################################################
@@ -979,7 +987,7 @@ isInt() { printf '%d' "$1" >/dev/null 2>&1 && [ -n "$1" ]; }
 
 mpvc_tty_size() {
     # this is convoluted as mpvc is run as cgi by mpvc-web without an actual tty
-    ttydev="${ttydev:-$(if tty -s; then tty; else ps -hp $$ -o tty | awk '{sub("^","/dev/");gsub(" ","");l=$0} END{print l}'; fi)}"
+    ttydev="${ttydev:-$(if tty -s; then tty; else ps -o tty= -p $$ | awk '{sub("^","/dev/");gsub(" ","");l=$0} END{print l}'; fi)}"
     ttysize=${ttysize:-$(equiet stty -F "$ttydev" size || equiet stty -f "$ttydev" size || equiet stty size || stty)}
     echo "$ttysize"
 
@@ -1042,19 +1050,6 @@ mpvc_handle_socket() {
     fi
 }
 
-mpvc_check_user_perms() {
-    # check file perms
-    perms=$(equiet stat -Lc '%a' "$1" || equiet stat -Lf '%Lp' "$1")
-    if [ "$perms" != "$2" ]; then
-        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} has unsafe permissions: $perms (should be $2)."
-    fi
-    # check file owner
-    owner=$(equiet stat -c '%u' "$1" || equiet stat -f '%Du' "$1")
-    if [ "$owner" != "$(id -u)" ] && [ "$owner" != "0" ]; then
-        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} unexpected owner: $owner (should be $(id -u))."
-    fi
-}
-
 mpvc_validate_socket() {
     socket=$MPVC_SOCKET
     # validate deps
@@ -1068,8 +1063,6 @@ mpvc_validate_socket() {
     if [ ! -S "$socket" ]; then
         die 2 "$PROGNAME: Error: Socket ${socket##"$HOME/"} does not exist. Use mpvc --mpv to start one."
     fi
-    # test socket perms
-    mpvc_check_user_perms "$socket" "600"
     # test if socket is open
     if [ "$(mpvc_get pause)" = "" ]; then
         die 3 "$PROGNAME: Error: No files added to ${MPVC_SOCKET##"$HOME/"}."
@@ -1124,12 +1117,10 @@ main() {
             # mpc compatibility layer
             --repeat|repeat)shift; mpvc_toggle_loop "loop-playlist" "${1:-}" ;;
             --single|single)shift; mpvc_toggle_loop "loop-file" "${1:-}" ;;
-            pause)          mpvc_set "pause" "yes" ;;
-            --next|next)    mpvc_set_track 1 relative ;;
-            --prev|prev)    mpvc_set_track -1 relative;;
-            move|mv)        shift; mpvc_move_track "${1:-}" "${2:-}" ;;
-            mute)           mpvc_set "mute" "yes" ;;
-            unmute)         mpvc_set "mute" "no" ;;
+            pause)              mpvc_set "pause" "yes" ;;
+            --next|next)        mpvc_set_track 1 relative ;;
+            --prev|prev)        mpvc_set_track -1 relative;;
+            move|mv)            shift; mpvc_move_track "${1:-}" "${2:-}" ;;
 
             pretty)         die 1 "$PROGNAME: Error $1 not implemented" ;;
             find)           die 1 "$PROGNAME: Error $1 not implemented" ;;
@@ -1228,7 +1219,7 @@ main() {
             -k|--kill|kill)                  mpvc_ecmdr "quit"; QUIETFLAG=true ;;
             -K|--killall|killall)            quiet pkill -9 -f "$MPVC_MPV "; QUIETFLAG=true ;;
             -p|--toggle|toggle)              mpvc_cycle "pause" ;;
-            -m|--mute)                       mpvc_cycle "mute"  ;;
+            -m|--mute|mute)                  mpvc_cycle "mute"  ;;
             -i|--playlist|playlist)          mpvc_get_playlist "";            ;;
             -I|--fullplaylist|fullplaylist)  mpvc_get_playlist "full";        ;;
                --playlistjson|playlistjson)  mpvc_get_playlist_json ""        ;;
@@ -1247,8 +1238,8 @@ main() {
             --statussz|statussz)             mpvc_status_size; QUIETFLAG=true;;
 
             --hifi|hifi)                     MPVC_FMTSTR="$MPVC_FMTSTR_DFLT" ;;
-            --lowfi|lowfi)                   MPVC_FMTSTR="$MPVC_FMTSTR_LOFI" ;;
-            --status|status)                 ;;
+            --lofi|lofi)                     MPVC_FMTSTR="$MPVC_FMTSTR_LOFI" ;;
+            --status|status|st)              shift; mpvc_status "$@"; QUIETFLAG=true;;
             --cstatus|cstatus|cs)            MPVC_FMTSTR=$(echo "$MPVC_FMTSTR"|sed 's/%title%/%chapter%/') ;;
             --config|config)                 "${EDITOR:-vi}" "${MPVC_CONFIG}"; QUIETFLAG=true;;
             --ascii|ascii)                   mpvc_ascii; return;;
@@ -1271,7 +1262,7 @@ main() {
         if [ $# -ge 1 ]; then shift; fi
     done
     # output mpvc status last
-    quietcheck mpvc_print_status_final
+    quietcheck mpvc_status_final
 }
 
 quietcheck main "$@"

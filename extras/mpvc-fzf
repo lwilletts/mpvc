@@ -15,6 +15,7 @@ PROGURL="https://github.com/gmt4/mpvc"
 
 set -euf
 
+equiet() { "$@" 2> /dev/null; }
 quiet()  { "$@" > /dev/null 2>&1; }
 mpvcfzf_warn() { echo "$@" >&2; }
 mpvcfzf_awk() { awk '{print $'$1'}'; }
@@ -69,12 +70,29 @@ mpvcfzf_config()
 
     # if present load user config
     if [ -r "$MPVC_CONFIG" ] && [ -O "$MPVC_CONFIG" ]; then
+        chmod "640" "$MPVC_CONFIG";
+        mpvc_check_user_perms "$MPVC_CONFIG" "640";
         # shellcheck source=docs/config/mpvc.conf
         . "$MPVC_CONFIG"
+    else
+        warn "# $PROGNAME Warning: ${MPVC_CONFIG##"$HOME/"} not found, see docs/mpvc.conf for defaults"
     fi
     if ! quiet command -v fzf; then
         mpvcfzf_warn "$PROGNAME: Warning: No fzf, Install to get fuzzy media search & play support!"
         sleep 1
+    fi
+}
+
+mpvc_check_user_perms() {
+    # check file perms
+    perms=$(equiet stat -Lc '%a' "$1" || equiet stat -Lf '%Lp' "$1")
+    if [ "$perms" != "$2" ]; then
+        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} has unsafe permissions: $perms (should be $2)."
+    fi
+    # check file owner
+    owner=$(equiet stat -c '%u' "$1" || equiet stat -f '%Du' "$1")
+    if [ "$owner" != "$(id -u)" ] && [ "$owner" != "0" ]; then
+        die 2 "$PROGNAME: Error: File ${1##"$HOME/"} unexpected owner: $owner (should be $(id -u))."
     fi
 }
 
@@ -152,17 +170,24 @@ mpvcfzf_curlsearch()
 
 mpvcfzf_curlsearch_play()
 {
-    mpvcfzf_curlsearch "$1" |
+    mpvcfzf_curlsearch "$@" |
         mpvcfzf_preview --prompt="(csearch) " |
             mpvcfzf_awk 1
 }
 
-mpvcfzf_isearch_once()
+mpvcfzf_invid_search_once()
 {
-    mpvcfzf_isearch "$@" | awk 'NR==2 {sub(" +", " # "); print}'
+    mpvcfzf_invid_search "$@" | awk 'NR==2 {sub(" +", " # "); print}'
 }
 
-mpvcfzf_isearch()
+mpvcfzf_invid_play()
+{
+    mpvcfzf_invid_search "$1" |
+        mpvcfzf_preview --prompt="(youtube) " |
+            mpvcfzf_awk 1
+}
+
+mpvcfzf_invid_search()
 {
     url_opts="${url_opts:-sort=relevance}" # sort={relevance,views,date} type={all,video,channel,playlist,...}
     url_query="q=$(for f in $@; do printf "%s+" "$f"; done)"
@@ -175,7 +200,7 @@ mpvcfzf_related_search()
 {
     id=${1:-$(mpvc get filename)}
     id=$(mpvcfzf_getvideo_id "$id")
-    output=$(mpvcfzf_curl "${MPVC_FZF_INVID_URL}/watch?v=$id" | tee /tmp/out)
+    output=$(mpvcfzf_curl "${MPVC_FZF_INVID_URL}/watch?v=$id")
     echo "$output" |
         awk '
             /<div class="video-card-row">/ { c++; next }
@@ -197,7 +222,7 @@ mpvcfzf_related_play()
 mpvcfzf_related_once()
 {
     title=$(echo "${1:-$(mpvc get media-title)}" | mpvcfzf_alnum)
-    mpvcfzf_related_search "$(MPVC_FZF_PARSE_PLAYLIST=0 mpvcfzf_isearch_once "$title" | mpvcfzf_awk 1)"
+    mpvcfzf_related_search "$(MPVC_FZF_PARSE_PLAYLIST=0 mpvcfzf_invid_search_once "$title" | mpvcfzf_awk 1)"
 
 }
 
@@ -249,7 +274,7 @@ mpvcfzf_thumb_attachment()
     ytfd="${ytfd%.*}"      # extension
     thumb="$MPVC_CACHE_DIR/thumbnail/$ytfd.png"
     if [ ! -r "$thumb" ]; then
-        ffmpeg -hide_banner -loglevel error -dump_attachment:t "" -i "$1" "$thumb"
+        ffmpeg -hide_banner -loglevel error -dump_attachment:t "" -i "$yturl" "$thumb"
     fi
     echo "$thumb"
 }
@@ -258,9 +283,13 @@ mpvcfzf_thumb_b64()
 {
     yturl=$(mpvcfzf_thumb_cache "$@")
     [ -z "$yturl" ] || [ "$yturl" = "null" ] && return
-    b64data=$(base64 -w0 "$yturl")
-    b64img="data:image/png;base64,$b64data"
-    echo "$b64img"
+    file="$yturl.b64"
+    if [ ! -s "$file" ]; then
+        b64data=$(base64 -w0 "$yturl")
+        b64img="data:image/png;base64,$b64data"
+        echo "$b64img" > $file
+    fi
+    cat "$file"
 }
 
 mpvcfzf_thumb_cache_url()
@@ -278,14 +307,31 @@ mpvcfzf_thumb_cache()
 {
     yturl=$(mpvcfzf_thumb_url "$1")
     case "$yturl" in
-    ${MPVC_YTDL_OUTPUT}*)            mpvcfzf_thumb_attachment "$yturl" ;;
-    https://img.radioparadise.com/*) mpvcfzf_thumb_cache_url "$yturl" ;;
-    https://api.somafm.com/logos/*)  mpvcfzf_thumb_cache_url "$yturl" ;;
-    https://i.ytimg.com/*)           mpvcfzf_thumb_cache_url "$yturl" ;;
+    ${MPVC_YTDL_OUTPUT}*)                         mpvcfzf_thumb_attachment "$yturl" ;;
+    http://localhost:${MPVC_WEB_PORT:-}/*)        mpvcfzf_thumb_attachment "$yturl" ;;
+    https://localhost:${MPVC_WEB_SSL_PORT:-}/*)   mpvcfzf_thumb_attachment "$yturl" ;;
+
+    https://img.radioparadise.com/*)     mpvcfzf_thumb_cache_url "$yturl" ;;
+    https://api.somafm.com/logos/*)      mpvcfzf_thumb_cache_url "$yturl" ;;
+    https://i.ytimg.com/*)               mpvcfzf_thumb_cache_url "$yturl" ;;
     esac
 }
 
 mpvcfzf_thumb_url()
+{
+    yturl="${1:-$(mpvc filename current full)}"
+    [ -z "$yturl" ] || [ "$yturl" = "null" ] && return
+    cache="$MPVC_CACHE_DIR/thumbnail/url.cache"
+    if [ "$(find "$cache" -mmin -2.5 2>/dev/null)" ] && [ "$(sed -n '1p' "$cache")" = "$yturl" ]; then
+        sed -n '2p' "$cache"
+        return
+    fi
+    res=$(mpvcfzf_thumb_url_uncached "$yturl")
+    [ -n "$res" ] && [ "$res" != "null" ] && printf '%s\n%s\n' "$yturl" "$res" > "$cache"
+    echo "$res"
+}
+
+mpvcfzf_thumb_url_uncached()
 {
     yturl="${1:-}"
     yturl="${yturl:-$(mpvc filename current full)}"
@@ -295,14 +341,19 @@ mpvcfzf_thumb_url()
 
     yturl=$(mpvcfzf_getvideo_id_from_fd "$yturl")
     case "$yturl" in
+    http://localhost:${MPVC_WEB_PORT:-}/*)      echo "$yturl" ;;
+    https://localhost:${MPVC_WEB_SSL_PORT:-}/*) echo "$yturl" ;;
+
     https://ice?.somafm.com/*-*-aac)            mpvcfzf_thumb_somafm "$yturl";;
 
     https://stream.radioparadise.com/aac*)      mpvcfzf_thumb_rp chan=0 ;;
     https://stream.radioparadise.com/mellow*)   mpvcfzf_thumb_rp chan=1 ;;
     https://stream.radioparadise.com/rock*)     mpvcfzf_thumb_rp chan=2 ;;
     https://stream.radioparadise.com/global*)   mpvcfzf_thumb_rp chan=3 ;;
-    https://stream.radioparadise.com/beyond*)   mpvcfzf_thumb_rp chan=4 ;;
-    https://stream.radioparadise.com/serenity*) mpvcfzf_thumb_rp chan=5 ;;
+    #https://stream.radioparadise.com/beyond*)   mpvcfzf_thumb_rp chan=4 ;;
+    https://stream.radioparadise.com/beyond*)   mpvcfzf_thumb_rp chan=5 ;;
+    https://stream.radioparadise.com/serenity*) mpvcfzf_thumb_rp chan=6 ;;
+    https://stream.radioparadise.com/velvet*)   mpvcfzf_thumb_rp chan=9 ;;
 
     https://tilderadio.org/listen)              mpvcfzf_thumb_tr ;;
 
@@ -312,7 +363,8 @@ mpvcfzf_thumb_url()
     https://yewtu.be/watch*)                    mpvc -q ytqueryfield thumbnail_url "$yturl" ;;
     https://youtu.be/???????????)               mpvc -q ytqueryfield thumbnail_url "$yturl" ;;
     https://yewtu.be/???????????)               mpvc -q ytqueryfield thumbnail_url "$yturl" ;;
-    #*)                                         echo "$yturl" ;;
+
+    #*)                                          echo "$yturl" ;;
     esac
 }
 
@@ -323,7 +375,7 @@ mpvcfzf_thumb_somafm()
     channel=${channel%-*}
 
     mpvcfzf_feeds_search "$MPVC_FZF_SOMAFM_FILE" "https://somafm.com/channels.json" '.' |
-        jq -j '.channels | .[] | select(.id == "'"$channel"'") | .largeimage'
+        jq --arg chan "$channel" -j '.channels | .[] | select(.id == $chan) | .largeimage'
 }
 
 mpvcfzf_thumb_rp()
@@ -415,11 +467,16 @@ mpvcfzf_preview()
         "$@"
 }
 
-mpvcfzf_iplay()
+mpvcfzf_beet()
 {
-    mpvcfzf_isearch "$1" |
-        mpvcfzf_preview --prompt="(youtube) " |
+    mpvcfzf_beet_raw "$@" |
+        mpvcfzf_preview --prompt="(beets) " |
             mpvcfzf_awk 1
+}
+
+mpvcfzf_beet_raw()
+{
+    beet ls -p "$@"
 }
 
 mpvcfzf_localfind()
@@ -449,7 +506,7 @@ mpvcfzf_local_play()
 
 mpvcfzf_playlist()
 {
-    len=$(mpvc gets playlist-count)
+    len=$(mpvc -q gets playlist-count)
     (if [ -z "$len" ]; then echo; else mpvc fullplaylist; fi) |
         mpvcfzf_preview --prompt="(playlist) " \
         --bind='ctrl-o:execute-silent(mpvc play {1})' \
@@ -458,7 +515,7 @@ mpvcfzf_playlist()
 
 mpvcfzf_chapterlist()
 {
-    len=$(mpvc gets chapter-list/count)
+    len=$(mpvc -q gets chapter-list/count)
     (if [ -z "$len" ]; then echo; else mpvc chapter-list-nr; fi) |
         mpvcfzf_preview --prompt="(chapter) " \
         --bind='ctrl-o:execute-silent(mpvc set chapter {1})' \
@@ -503,20 +560,17 @@ mpvcfzf_ddg_play()
 
 mpvcfzf_urlget()
 {
-    url="https://localhost:8443/ytdl-archive/"
-    for url in "$@"
-    do
-        mpvcfzf_curl "$url" |
-            awk -v url="$url" '
-                /<a href=".*">.*<\/a>/ {
-                    match(url, "https?://[^/]+/");
-                    host = substr($0, RSTART, RLENGTH)
-                    href=$0; sub("^.*href=\"", "", href) sub("\".*$", "", href)
-                    if (href ~ "^/") href = host"/"href
-                    print (href !~ host) ? url"/"href : href
-                }
-            '
-    done
+    url=$(echo "$@" | grep -oe 'https\?://[^ ]\+')
+    mpvcfzf_curl "$@" |
+        awk -v url="$url" '
+            /<a href=".*">.*<\/a>/ {
+                match(url, "https?://[^/]+/");
+                host = substr($0, RSTART, RLENGTH)
+                href=$0; sub("^.*href=\"", "", href) sub("\".*$", "", href)
+                if (href ~ "^/") href = host"/"href
+                print (href !~ host) ? url"/"href : href
+            }
+        '
 }
 
 mpvcfzf_urlbrowser()
@@ -629,7 +683,7 @@ mpvcfzf_feed_lofi()
 
 mpvcfzf_feed_rp_args()
 {
-    echo "$MPVC_FZF_RP_FILE" "https://all.api.radio-browser.info/json/stations/topvote?hidebroken=true&limit=4096&name=Radio%20Paradise" '.[]|select(.name|test("Radio.Paradise.(Main|Mellow|Rock|World)";"i"))|(.url_resolved+";"+.name+";"+.codec+";"+(.bitrate|tostring))'
+    echo "$MPVC_FZF_RP_FILE" "https://api.radioparadise.com/api/list_chan?" '.[]|"https://stream.radioparadise.com/\(.stream_name|sub("^main-mix$";"aac")+"-128");\(.title);\(.current_listeners)-listerners"'
 }
 
 mpvcfzf_feed_rp_std() { mpvcfzf_feeds "${1:-}" $(mpvcfzf_feed_rp_args); }
@@ -739,12 +793,12 @@ usage: $PROGNAME opts # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
   -q|quality    : Select and change yt-dlp video quality (ytdl-format)
   -r|explorer   : Shortcut to search & play local media at ytdl-archive/
   -R|Explorer   : Shortcut to search local media at ytdl-archive/
-  -s|search     : Search on Invidious
+  -s|search     : Search on Invidious/YewTube
   -S|socket     : Set mpv socket [default: ${MPVC_SOCKET:-}].
+  -p|splay      : Search & play media on Invidious/YewTube
  -SS|socklist   : Select and set the current mpv socket to operate
   -t|thumbnail  : Retrieve thumbnail_url from metadata of the current YT-URL
   -T|Thumbnail  : Display thumbnail_url from metadata of the provided YT-URL
-  -p|splay      : Search & play media found using Invidious
   -u|url        : Search the given YT URL (supports vids,channels,playlist feeds)
   -U|Url        : Search & play the given YT URL
   -x|launch     : Starts $PROGNAME in a new $MPVC_TERM (config \$MPVC_TERM) [combine -x with other opts]
@@ -754,9 +808,9 @@ usage: $PROGNAME opts # @version $PROGVERSION (c) $PROGAUTHOR $PROGURL
   -v|version    : Return the $PROGNAME version.
 
     (--)now     : Return a shareable URL to the "now listening" playlist
+    (--)beet    : Search & play using beets(1)
     (--)feed    : Search & play feeds channels
 
-    (--)lofi    : Search & play Lo-Fi channels
     (--)somafm  : Search & play SomaFM channels
     (--)rp      : Search & play RadioParadise channels
     (--)rapi    : Search & play Radio-Browser API channels
@@ -794,7 +848,7 @@ main()
         -f|playlist)            shift; mpvcfzf_playlist; return $?;;
         -F|preview)             shift; mpvcfzf_preview "$@"; return $?;;
         -g|fetch)               shift; mpvcfzf_fetch "$@"; return $?;;
-        -G|Fetch)               shift; mpvcfzf_fetch "$(mpvcfzf_iplay "$@")"; return $?;;
+        -G|Fetch)               shift; mpvcfzf_fetch "$(mpvcfzf_invid_play "$@")"; return $?;;
         -h|help)                shift; mpvcfzf_usage; return $?;;
         -i|lyrics)              shift; mpvcfzf_lyrics "$arg1"; return $?;;
         -I|Lyrics)              shift; mpvcfzf_lyrics_ddg; return $?;;
@@ -804,16 +858,16 @@ main()
         -L|localfind)           shift; mpvcfzf_localfind "${@:-.}"; return $?;;
         -n|next)                shift; mpvcfzf_nextvideo "$arg1"; return $?;;
 
-        -o|osearch)             shift; mpvcfzf_isearch_once "$arg1" ;; # lucky
-        -O|Osearch)             shift; mpvcfzf_isearch_once "$arg1" | mpvcfzf_awk1 | mpvc load ;; # lucky
+        -o|osearch)             shift; mpvcfzf_invid_search_once "$arg1" ;; # lucky
+        -O|Osearch)             shift; mpvcfzf_invid_search_once "$arg1" | mpvcfzf_awk 1 | mpvc load ;; # lucky
         -OO)                    shift; mpvcfzf_icache_output_dir ;;
 
-        -p|splay)               shift; mpvcfzf_iplay "$arg1" | mpvc load; return ;;
-        -P|Splay)               shift; mpvcfzf_iplay "$arg1" | mpvc loadc; return ;;
+        -p|splay)               shift; mpvcfzf_invid_play "$arg1" | mpvc load; return ;;
+        -P|Splay)               shift; mpvcfzf_invid_play "$arg1" | mpvc loadc; return ;;
         -q|quality)             shift; mpvcfzf_quality; return ;;
         -r|explorer)            shift; mpvcfzf_local_play "$MPVC_YTDL_OUTPUT" "$@"; return ;;
         -R|Explorer)            shift; mpvcfzf_local_search "$MPVC_YTDL_OUTPUT" "$@"; return ;;
-        -s|search)              shift; mpvcfzf_isearch "$arg1"; return;;
+        -s|search)              shift; mpvcfzf_invid_search "$arg1"; return;;
         -S|socket)              shift; export MPVC_SOCKET="${1:-}"; shift ;;
        -SS|socklist)            shift; mpvcfzf_socklist $arg1; return ;;
         -t|thumbnail)           shift; mpvcfzf_thumb_url "$arg1"; return ;;
@@ -829,6 +883,8 @@ main()
 
         --now|now)              shift; mpvcfzf_now "${1:-}"; return ;;
 
+        --beet|beet)            shift; mpvcfzf_beet "${@:-}"; return ;;
+        --beet-raw|beet-raw)    shift; mpvcfzf_beet_raw "${@:-}"; return ;;
         --feed|feed)            shift; mpvcfzf_feed_list "${@:-}"; return ;;
         --lofi|lofi)            shift; mpvcfzf_feed_lofi "${1:-}"; return ;;
         --somafm|somafm)        shift; mpvcfzf_feed_somafm_std "${1:-}"; return ;;

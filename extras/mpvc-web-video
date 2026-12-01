@@ -1,0 +1,490 @@
+#!/usr/bin/env sh
+#
+# @file mpvc-web-video
+# @description mpvc web, A hack to remotely control mpvc from web/http
+# @author gmt4 <gmt4 at github.com> (c) Copyright 2022 GPLv2+
+# @url github.com/gmt4/mpvc
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+
+PROGNAME=${0##*/}
+PROGVERSION="v1.9"
+PROGAUTHOR=gmt4
+PROGURL="https://github.com/gmt4/mpvc"
+
+set -euf
+
+# user config
+ARCHIVE_DIR="$HOME/.config/mpvc/ytdl-archive"
+MEDIA_URL_PREFIX="/ytdl-archive"
+FFMPEG_CMD="nice -n 19 ffmpeg -y -threads 1"
+FFMPEG_MAX_WORKERS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu || echo 2)
+
+# internal config
+HTML_CACHE_DIR="$HOME/.cache/mpvc/web/video/mpvc-web-html-cache/"
+THUMB_CACHE_DIR="$HOME/.cache/mpvc/web/video/mpvc-web-video-thumbs"
+WORKER_LOCK_DIR="$HOME/.cache/mpvc/web/video/mpvc-ffmpeg-worker-lock"
+
+escape_html() {
+    echo "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g; s/'"'"'/\&#39;/g'
+}
+
+url_encode() {
+    echo "$1" | sed 's/+/%2B/g; s/ /%20/g; s/&/%26/g; s/'"'"'/%27/g; s/(/%28/g; s/)/%29/g'
+}
+
+serve_thumbnail()
+{
+    filename="$1"
+
+    # SECURITY SHIELD: Block structural parent directory lookup jumps
+    case "$filename" in *..*) exit 1 ;; esac
+
+    file_path="$ARCHIVE_DIR/$filename"
+
+    if [ ! -f "$file_path" ]; then
+        echo "Status: 404 Not Found"
+        echo "Content-type: text/plain"
+        echo ""
+        echo "Not Found"
+        exit 0
+    fi
+
+    hash_id=$(echo "$filename" | cksum | cut -d' ' -f1)
+    target_thumb="$THUMB_CACHE_DIR/thumb-${hash_id}.jpg"
+
+    if [ ! -f "$target_thumb" ] || [ ! -s "$target_thumb" ]; then
+        raw_ext="${filename##*.}"
+        ext=$(echo "$raw_ext" | tr 'G-Z' 'g-z' | tr 'A-F' 'a-f')
+        rm -f "$target_thumb"
+        extract_art "$file_path" "$target_thumb" "$ext"
+    fi
+
+    if [ -f "$target_thumb" ] && [ -s "$target_thumb" ]; then
+        echo "Content-type: image/jpeg"
+        echo ""
+        cat "$target_thumb"
+    else
+        echo "Content-type: image/svg+xml"
+        echo ""
+        echo "<svg xmlns='http://w3.org' width='100' height='50' viewBox='0 0 100 50'><rect width='100%' height='100%' fill='%23222'/><text x='50%' y='60%' font-family='monospace' font-size='10' fill='%23666' text-anchor='middle'>🎵 NO ART</text></svg>"
+    fi
+}
+
+extract_art()
+{
+    file_path="$1"
+    thumb_path="$2"
+    ext="$3"
+
+    has_art=$(ffprobe -v error -select_streams v -show_entries stream_disposition=attached_pic -of default=nw=1:nk=1 "$file_path" 2>/dev/null)
+    if [ "$has_art" = "1" ]; then
+        $FFMPEG_CMD -i "$file_path" -an -c:v copy "$thumb_path"  >/dev/null 2>&1
+        if [ -f "$thumb_path" ] && [ -s "$thumb_path" ]; then
+            return 0
+        fi
+        rm -f "$thumb_path"
+    fi
+
+    current_workers=$(find "$WORKER_LOCK_DIR" -type f 2>/dev/null | wc -l)
+    if [ "$current_workers" -ge "$FFMPEG_MAX_WORKERS" ]; then
+        return 0
+    fi
+
+    worker_token="$WORKER_LOCK_DIR/worker_$$.lock"
+    trap 'rm -f "$worker_token"' EXIT HUP INT TERM
+    touch "$worker_token"
+
+    case "$ext" in
+        mp4|mkv|webm|avi|mov|flv)
+            $FFMPEG_CMD -i "$file_path" -vf "blackframe=amount=0:threshold=60,metadata=select:key=lavfi.blackframe.pblack:value=30:function=less,scale=320:-1" -frames:v 1 "$thumb_path" >/dev/null 2>&1
+            if [ ! -f "$thumb_path" ] || [ ! -s "$thumb_path" ]; then
+                rm -f "$thumb_path"
+                $FFMPEG_CMD -i "$file_path" -map 0:v:1 -frames:v 1 "$thumb_path" >/dev/null 2>&1
+            fi
+            ;;
+
+        mp3|flac|m4a|ogg|wav|opus)
+            if [ "$has_art" = "1" ]; then
+                $FFMPEG_CMD -i "$file_path" -an -vframes:v 1 "$thumb_path" >/dev/null 2>&1
+            fi
+            if [ ! -f "$thumb_path" ] || [ ! -s "$thumb_path" ]; then
+                rm -f "$thumb_path"
+                $FFMPEG_CMD -i "$file_path" -ac 1 -filter_complex "showwavespic=s=320x180:colors=#10b981" -frames:v 1 "$thumb_path" >/dev/null 2>&1
+            fi
+            ;;
+
+        jpg|jpeg|png|webp|gif)
+            $FFMPEG_CMD -i "$file_path" -vf "scale=320:-1" "$thumb_path" >/dev/null 2>&1
+            ;;
+    esac
+
+    rm -f "$worker_token"
+}
+
+get_media_type()
+{
+    case "$1" in
+        mp4|mkv|webm|avi|mov|flv)  echo "video:#f43f5e" ;;
+        mp3|flac|m4a|ogg|opus|wav) echo "audio:#10b981" ;;
+        jpg|jpeg|png|webp|gif)     echo "image:#a855f7" ;;
+        *)                         echo "unknown:#666666" ;;
+    esac
+}
+
+render_grid_html()
+{
+    # 1. Provide "Go Up" navigation link if inside a subfolder
+    if [ -n "$REQ_DIR" ]; then
+        parent_dir="${REQ_DIR%/*}"
+        if [ "$parent_dir" = "$REQ_DIR" ]; then parent_dir=""; fi
+        encoded_parent=$(url_encode "$parent_dir")
+        cat << HTML
+        <div class="card folder-card" data-filename="" onclick="window.location.search='?dir=${encoded_parent}'">
+            <div class="thumb-box folder-box">
+                <span class="badge" style="color: #3b82f6;">SYSTEM</span>
+                <div style="font-size: 2rem;">⬆️</div>
+            </div>
+            <div class="meta" style="color: #eab308; font-weight: bold;">.. (Go Up)</div>
+        </div>
+HTML
+    fi
+
+    # 2. Render Directories first (alpha-sorted)
+    find "$CURRENT_SCAN_DIR" -maxdepth 1 -type d ! -path "$CURRENT_SCAN_DIR" | sort |
+        while read -r folder; do
+        [ -n "$folder" ] || continue
+        foldername="${folder##*/}"
+
+        # Calculate relative path string from archive root
+        rel_folder_path="${folder#"$ARCHIVE_DIR/"}"
+        encoded_folder=$(url_encode "$rel_folder_path")
+        safe_foldername_html=$(escape_html "$foldername")
+
+        cat << HTML
+        <div class="card folder-card" data-filename='$rel_folder_path' onclick="window.location.search='?dir=${encoded_folder}'">
+            <div class="thumb-box folder-box" style="background: #27272a;">
+                <span class="badge" style="color: #3b82f6;">DIR</span>
+                <div style="font-size: 2.5rem;">📁</div>
+            </div>
+            <div class="meta" style="font-weight: bold; color: #60a5fa;">${safe_foldername_html}/</div>
+        </div>
+HTML
+    done
+
+    # 3. Render Media Files
+    find "$CURRENT_SCAN_DIR" -maxdepth 1 -type f | sort |
+        while read -r file; do
+        [ -n "$file" ] || continue
+        filename="${file##*/}"
+        raw_ext="${filename##*.}"
+        ext=$(echo "$raw_ext" | tr 'G-Z' 'g-z' | tr 'A-F' 'a-f')
+
+        profile=$(get_media_type "$ext")
+        media_kind="${profile%%:*}"
+        badge_color="${profile#*:}"
+
+        [ "$media_kind" = "unknown" ] && continue
+
+        # Compute relative paths for playback references and asset indexing
+        rel_file_path="${file#"$ARCHIVE_DIR/"}"
+        safe_filename_html=$(escape_html "$filename")
+        encoded_rel_file=$(url_encode "$rel_file_path")
+
+        img_src="?thumb=${encoded_rel_file}"
+        media_url="${MEDIA_URL_PREFIX}/${encoded_rel_file}"
+
+        cat << HTML
+        <div class="card file-card" data-filename="${safe_filename_html}" onclick="openTheater('${media_url}', '${media_kind}')">
+            <div class="thumb-box">
+                <span class="badge" style="color: ${badge_color};">${media_kind}</span>
+                <span class="badge now" onclick="request('mpvc-web-browser?browser&action=playlist-now', 'POST', 'item=$file')" style="color: ${badge_color};">!</span>
+                <span class="badge add" onclick="request('mpvc-web-browser?browser&action=playlist-add', 'POST', 'item=$file');" style="color: ${badge_color};">+</span>
+                <img src="${img_src}" alt="Asset Preview" loading="lazy">
+            </div>
+            <div class="meta">${safe_filename_html}</div>
+        </div>
+HTML
+    done
+}
+
+render_grid_cached()
+{
+    # Track the targeted directory for change validation states
+    current_state=$(stat -c "%Y" "$CURRENT_SCAN_DIR" 2>/dev/null || stat -f "%m" "$CURRENT_SCAN_DIR" 2>/dev/null)
+    old_state=""
+    [ -f "$CACHE_STAT_FILE" ] && old_state=$(cat "$CACHE_STAT_FILE")
+
+    if [ "$current_state" != "$old_state" ] || [ ! -f "$CACHE_HTML_FILE" ] || [ ! -s "$CACHE_HTML_FILE" ]; then
+        render_grid_html > "$CACHE_HTML_FILE"
+        echo "$current_state" > "$CACHE_STAT_FILE"
+    fi
+
+    cat "$CACHE_HTML_FILE"
+}
+
+render_header()
+{
+    echo "Content-type: text/html"
+    echo ""
+    cat <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🗂️ mpvc-web-video ${REQ_DIR:+/ $REQ_DIR}</title>
+    <style>
+        :root { --bg: #121214; --surface: #1e1e24; --text: #e2e8f0; --accent: #3b82f6; }
+        body { font-family: ui-monospace, monospace; background: var(--bg); color: var(--text); margin: 0; padding: 16px; }
+        h2 { font-size: 1.5rem; border-bottom: 1px solid #2d2d34; padding-bottom: 8px; margin-bottom: 16px; }
+
+        .breadcrumbs { font-size: 14px; margin-bottom: 16px; color: #8b949e; }
+        .breadcrumbs a { color: var(--accent); text-decoration: none; }
+        .breadcrumbs a:hover { text-decoration: underline; }
+
+        .search-container { margin-bottom: 24px; width: 100%; max-width: 100%; }
+        .search-input {
+            width: 94%; padding: 10px 14px; font-family: inherit; font-size: 14px;
+            background: var(--surface); color: var(--text); border: 1px solid #2d2d34;
+            border-radius: 6px; outline: none;
+        }
+        .search-input:focus { border-color: var(--accent); }
+
+        #list-view-toggle:checked ~ .grid-container { grid-template-columns: 1fr; }
+        #list-view-toggle:checked ~ .grid-container .card .meta { padding : 4px; }
+        #list-view-toggle:checked ~ .grid-container .card .thumb-box { display: none; }
+
+        .grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px; width: 100%; }
+        .card { background: var(--surface); border: 1px solid #2d2d34; border-radius: 8px; overflow: hidden; cursor: pointer; }
+        .card:hover { border-color: var(--accent); }
+        .thumb-box { position: relative; width: 100%; aspect-ratio: 16/9; background: #000; display: flex; align-items: center; justify-content: center; }
+        .thumb-box img { width: 100%; height: 100%; object-fit: cover; }
+
+        /* Directory folder card specific overrides */
+        .card.folder-card { border-style: dashed; border-color: #444; }
+        .folder-icon { font-size: 32px; color: #e3b341; }
+
+        .badge { position: absolute; top: 8px; right: 20px; padding: 2px 2px; font-size: 10px; background: rgba(0,0,0,0.75); border-radius: 4px; font-weight: bold; text-transform: uppercase; z-index: 10; }
+        .badge.add { position: absolute; top: 8px; right: 12px; }
+        .badge.now { position: absolute; top: 8px; right:  4px; }
+
+        .meta { padding: 12px; font-size: 12px; word-break: break-word; overflow-wrap: anywhere; line-height: 1.4; }
+
+        .theater { display: none; position: fixed; z-index: 999; box-sizing: border-box; transition: all 0.2s ease-in-out; }
+
+        .theater.video-mode { top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(8, 8, 10, 0.96); display: flex; justify-content: center; align-items: center; }
+
+        .theater.video-mode .viewport { width: 90%; max-width: 1000px; max-height: 80vh; display: flex; justify-content: center; }
+        .theater.video-mode .viewport video, .theater.video-mode .viewport img { max-width: 100%; max-height: 80vh; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6); }
+
+        .theater.video-mode .close { position: absolute; right: 10px; font-size: 32px; color: #fff; cursor: pointer; }
+
+        .theater.audio-mode { bottom: 0; top: auto; left: 0; width: 100vw; height: auto; background: #1e1e24; border-top: 2px solid #3b82f6; padding: 10px; display: flex; align-items: center; justify-content: center; box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.5); }
+
+        .theater.audio-mode .viewport { width: 100%; max-width: 800px; display: flex; align-items: center; gap: 20px; }
+        .theater.audio-mode .viewport audio { flex-grow: 1; height: 1rem; border-radius: 4px; background: #121214; }
+        .theater.audio-mode .close { position: relative; font-size: 28px; color: #f43f5e; cursor: pointer; margin-left: 16px; line-height: 1; }
+        .theater.audio-mode .close:hover { color: #ff7e93; }
+
+        .viewport { width: 90%; max-width: 1000px; max-height: 80vh; display: flex; justify-content: center; }
+        .viewport video, .viewport img { max-width: 100%; max-height: 80vh; box-shadow: 0 20px 40px rgba(0,0,0,0.6); }
+        .viewport audio { width: 100%; background: #222; border-radius: 8px; padding: 10px; }
+        .close { position: absolute; right: 10px; font-size: 32px; color: #fff; cursor: pointer; }
+    </style>
+    <script>
+    function filterMedia(query) {
+        const cleanQuery = query.toLowerCase().trim();
+        const cards = document.querySelectorAll('.card');
+        cards.forEach(card => {
+            const filename = card.getAttribute('data-filename').toLowerCase();
+            if (filename.includes(cleanQuery)) {
+                card.style.display = '';
+            } else {
+                card.style.display = 'none';
+            }
+        });
+    }
+
+    function openTheater(src, type) {
+        const theater = document.getElementById('theater');
+        const viewport = document.getElementById('viewport');
+        if (!theater || !viewport) return;
+        viewport.innerHTML = '';
+        let playerNode;
+
+        if (type === 'video') {
+            playerNode = document.createElement('video');
+            playerNode.controls = true;
+            playerNode.autoplay = true;
+            playerNode.src = src;
+            theater.classList.add('video-mode');
+        } else if (type === 'audio') {
+            playerNode = document.createElement('audio');
+            playerNode.controls = true;
+            playerNode.autoplay = true;
+            playerNode.src = src;
+            theater.classList.add('audio-mode');
+        } else if (type === 'image') {
+            playerNode = document.createElement('img');
+            playerNode.src = src;
+            theater.classList.add('video-mode');
+        }
+
+        document.title = '🗂️mpvc-web-video: ' + src.replace("/ytdl-archive/","") ;
+        viewport.appendChild(playerNode);
+        theater.style.display = 'flex';
+        document.body.style.overflow = '';
+    }
+
+    function closeTheater(e) {
+        const theater = document.getElementById('theater');
+        const viewport = document.getElementById('viewport');
+        if (!theater || !viewport) return;
+
+        document.title = '🗂️mpvc-web-video';
+        if (e.target === theater || e.target.classList.contains('close')) {
+            theater.style.display = 'none';
+            const activePlayer = viewport.firstChild;
+            if (activePlayer && (activePlayer.tagName === 'VIDEO' || activePlayer.tagName === 'AUDIO')) {
+                activePlayer.pause();
+            }
+            viewport.innerHTML = '';
+            document.body.style.overflow = '';
+        }
+    }
+
+    async function request(url, method = "GET", body = null) {
+        const options = { method, headers: {} };
+        if (body !== null && body !== undefined) {
+            //options.headers["Content-Type"] = "application/json";
+            //options.body = JSON.stringify(body);
+            options.body = body;
+        }
+
+        const response = await fetch(url, options);
+        if (!response.ok) {
+            throw new Error("HTTP error: "+response.status);
+        }
+
+        const contentType = response.headers.get("content-type");
+        if (contentType?.includes("application/json")) {
+            return response.json();
+        }
+
+        return response.text();
+    }
+
+    window.addEventListener('keydown', (e) => {
+        const theater = document.getElementById('theater');
+        if (e.key === 'Escape' && theater && theater.style.display === 'flex') {
+            closeTheater({target: theater});
+        }
+    });
+    </script>
+</head>
+<body>
+    <h2>🗂️ mpvc-web-video</h2>
+
+    <input type="checkbox" id="list-view-toggle" title="Grid/List Toggle">
+    <!--<label for="list-view-toggle" style="cursor: pointer;">[grid]</label>-->
+
+    <span class="breadcrumbs">
+        <a href="?dir=">root</a> / $(escape_html "$REQ_DIR")
+    </span>
+
+    <div class="search-container">
+        <input type="text" class="search-input" placeholder="Search current directory..." oninput="filterMedia(this.value)" autofocus>
+    </div>
+
+    <div class="grid-container">
+EOF
+
+}
+
+render_footer()
+{
+    cat << 'EOF'
+    </div>
+
+    <div id="theater" class="theater" onclick="closeTheater(event)">
+        <span class="close" onclick="closeTheater(event)">&times;</span>
+        <div id="viewport" class="viewport"></div>
+    </div>
+</body>
+</html>
+EOF
+}
+
+init_environment()
+{
+    mkdir -p "$THUMB_CACHE_DIR"
+    mkdir -p "$WORKER_LOCK_DIR"
+    mkdir -p "$HTML_CACHE_DIR"
+}
+
+handle_routes()
+{
+    QUERY_STRING=${QUERY_STRING:-}
+    REQ_DIR=""
+
+    if [ -z "$QUERY_STRING" ]; then return 0; fi
+
+    case "$QUERY_STRING" in
+        thumb=*)
+            sanitized_file="${QUERY_STRING#thumb=}"
+            sanitized_file=$(echo "$sanitized_file" | sed 's/%20/ /g; s/%2F/\//g; s/%2b/+/g; s/%2B/+/g; s/%26/\&/g; s/%27/'"'"'/g; s/%28/(/g; s/%29/)/g')
+            case "$sanitized_file" in
+                *..*)
+                    echo "Status: 403 Forbidden"
+                    echo "Content-type: text/plain"
+                    echo ""
+                    echo "Directory traversal detected and blocked."
+                    exit 1
+                    ;;
+            esac
+            serve_thumbnail "$sanitized_file"
+            exit 0
+            ;;
+        *dir=*)
+            REQ_DIR=$(echo "$QUERY_STRING" | sed -n 's/.*dir=\([^&]*\).*/\1/p')
+            REQ_DIR=$(echo "$REQ_DIR" | sed 's/%20/ /g; s/%2F/\//g; s/%2b/+/g; s/%2B/+/g')
+            case "$REQ_DIR" in
+                *..*)
+                    echo "Status: 403 Forbidden"
+                    echo "Content-type: text/plain"
+                    echo ""
+                    echo "Directory traversal detected and blocked."
+                    exit 1
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+main()
+{
+    init_environment
+    handle_routes
+
+    CURRENT_SCAN_DIR="$ARCHIVE_DIR/$REQ_DIR"
+    if [ ! -d "$CURRENT_SCAN_DIR" ]; then
+        CURRENT_SCAN_DIR="$ARCHIVE_DIR"
+        REQ_DIR=""
+    fi
+
+    if [ -z "$REQ_DIR" ]; then
+        DIR_HASH="root"
+    else
+        DIR_HASH=$(echo "$REQ_DIR" | cksum | cut -d' ' -f1)
+    fi
+
+    CACHE_HTML_FILE="$HTML_CACHE_DIR/grid-${DIR_HASH}.html"
+    CACHE_STAT_FILE="$HTML_CACHE_DIR/grid-${DIR_HASH}.state"
+
+    render_header
+    render_grid_cached
+    render_footer
+}
+
+main "$@"

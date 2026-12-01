@@ -58,7 +58,7 @@ The `mpvc-installer quickstart` automated install runs strictly in user-space (n
 ```bash
 curl -fsSLO https://github.com/gmt4/mpvc/raw/master/extras/mpvc-installer;
 # take your time to review the mpvc-installer for peace-of-mind
-BINDIR=$HOME/bin SHELL=/bin/sh $SHELL ./mpvc-installer quickstart
+env BINDIR="$HOME/bin" /bin/sh ./mpvc-installer quickstart
 ```
 
 *Prefer using package managers like Homebrew, Nix, Pkg, Gentoo, BSD or the Arch AUR? See the **[Detailed Installation steps in docs/README.md](https://github.com/gmt4/mpvc/blob/master/docs/README.md#installation)**.*
@@ -69,25 +69,25 @@ Note you can use `m/mx` instead of `mpvc/mpvc-fzf` when typing on the CLI, these
 
 ## 1. Base Player Controls (mpvc)
 ```bash
-mpvc add https://somafm.com/lush130.pls # Start playing SomaFM lush
-mpvc pause                              # Pause playback
-mpvc play 0                             # Play playlist entry 0
-mpvc vol 30                             # Set volume to 30%
-mpvc next                               # Play next track in the playlist
+mpvc add http://somafm.com/lush.pls # Start playing SomaFM lush
+mpvc pause                          # Pause playback
+mpvc play 0                         # Play playlist entry 0
+mpvc vol 30                         # Set volume to 30%
+mpvc next                           # Play next track in the playlist
 
-mpvc toggle                             # Toggle playback state (play/pause)
-mpvc togglev                            # Toggle video playback state (on/off)
-mpvc togglei                            # Toggle idle playback state (once/always/off)
-find ~/Music -name "*.mp3" | mpvc load  # Pipe local directories into the active queue
+mpvc toggle                         # Toggle playback state (play/pause)
+mpvc togglev                        # Toggle video playback state (on/off)
+mpvc togglei                        # Toggle idle playback state (once/always/off)
+find -name "*.mp3" | mpvc load      # Pipe local directories into the active queue
 ```
 
 ## 2. Interactive Search Controls (mpvc-fzf)
 ```bash
 mpvc-fzf -f         # Launch fzf to visually manage your current playlist queue
-mpvc-fzf -p 'query' # Search on Invidious/YouTube and stream matching audio
-mpvc-fzf --rp       # Instantly search and play live RadioParadise audio feeds
-mpvc-fzf --lofi     # Instantly search and play live Lo-Fi audio feeds
-mpvc-fzf --somafm   # Browse and stream live background channels from SomaFM
+mpvc-fzf -p 'query' # Search and play Invidious/YouTube videos
+mpvc-fzf --rp       # Search and play live RadioParadise audio feeds
+mpvc-fzf --lofi     # Search and play live Lo-Fi audio feeds
+mpvc-fzf --somafm   # Search and play live SomaFM audio feeds
 ```
 
 ## 3. Web Browser Control (mpvc-web)
@@ -132,7 +132,7 @@ Logbook
 : [https://gmt4.github.io/mpvc/logbook.html](https://gmt4.github.io/mpvc/logbook.html)
 
 FAQ
-: [https://github.com/gmt4/mpvc/docs/FAQ.md](docs/FAQ.md)
+: [https://github.com/gmt4/mpvc/blob/master/docs/FAQ.md](docs/FAQ.md)
 
 <!--
     📅 Mon, 15 Jun 2026 by gmt4

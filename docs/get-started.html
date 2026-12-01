@@ -207,7 +207,7 @@ below if you find it useful. Thanks!
 <p>The <code class="language-plaintext highlighter-rouge">mpvc-installer quickstart</code> automated install runs strictly in user-space (no sudo/root access). If you ever want to remove it, it leaves no messy traces, just do <code class="language-plaintext highlighter-rouge">mpvc-installer quickstart-rm</code>.</p>
 <div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>curl <span class="nt">-fsSLO</span> https://github.com/gmt4/mpvc/raw/master/extras/mpvc-installer<span class="p">;</span>
 <span class="c"># take your time to review the mpvc-installer for peace-of-mind</span>
-<span class="nv">BINDIR</span><span class="o">=</span><span class="nv">$HOME</span>/bin <span class="nv">SHELL</span><span class="o">=</span>/bin/sh <span class="nv">$SHELL</span> ./mpvc-installer quickstart
+env <span class="nv">BINDIR</span><span class="o">=</span><span class="nv">$HOME</span>/bin /bin/sh ./mpvc-installer quickstart
 </code></pre></div></div>
 <p><em>Prefer using package managers like Homebrew, Nix, Pkg, Gentoo, BSD or the Arch AUR? See the <strong><a href="https://github.com/gmt4/mpvc/blob/master/docs/README.md#installation">Detailed Installation steps in docs/README.md</a></strong>.</em></p>
 <h1 id="quickstart-guide">
@@ -268,7 +268,7 @@ corner (screenshot click to view)</p>
  <dt>Logbook
  <dd><a href="https://gmt4.github.io/mpvc/logbook.html">https://gmt4.github.io/mpvc/logbook.html</a>
  <dt>FAQ
- <dd><a href="docs/FAQ.md">https://github.com/gmt4/mpvc/docs/FAQ.md</a>
+ <dd><a href="docs/FAQ.md">https://github.com/gmt4/mpvc/blob/master/docs/FAQ.md</a>
 </dl>
        </main>
 <hr>
